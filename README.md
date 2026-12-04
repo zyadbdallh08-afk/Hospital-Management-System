@@ -18,6 +18,24 @@ is used for the required structures.
 
 See [OWNERSHIP.md](OWNERSHIP.md) for the exact files of each member.
 
+## ⚡ Quick start — one file, one click (الطريقة الأسهل)
+
+The whole project (all members' parts + tests) is also merged into **one file**:
+[`Hospital_Management_System.cpp`](Hospital_Management_System.cpp).
+It runs every data structure demo and all 194 tests at once — no input needed.
+
+**بالعربي — تشغّله إزاي:**
+1. افتح الملف `Hospital_Management_System.cpp` هنا على GitHub ودوس على أيقونة التحميل ⬇ (Download raw file) فوق على اليمين.
+2. افتح الملف في VS Code (لازم يكون عندك امتداد C/C++ و g++ يدعم C++17).
+3. دوس السهم اللي جنب ▶ واختار **Run Code** — النتيجة هتطلع في Output على طول.
+   - أو من الـ Terminal: `g++ -std=c++17 Hospital_Management_System.cpp -o hospital` وبعدين `./hospital`
+   - المنيو التفاعلية: `./hospital --menu`
+
+**عايز المشروع كله؟** دوس الزرار الأخضر **Code** ← **Download ZIP**، أو:
+```
+git clone https://github.com/zyadbdallh08-afk/Hospital-Management-System.git
+```
+
 ## Project layout
 
 ```
