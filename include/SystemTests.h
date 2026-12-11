@@ -1,17 +1,25 @@
-#pragma once
+#ifndef SYSTEM_TESTS_H
+#define SYSTEM_TESTS_H
+
+// Owner: Abdelrahman Ahmed Sayed - testing
+// Each member has one test function in tests/. main() runs all of them.
+
 #include <string>
 
-// One test function per data structure (each owner keeps their own file in tests/).
+void check(bool condition, const std::string& message);
+void section(const std::string& title);
+
+void testModels();       // Abdelrahman Ahmed Sayed
 void testQueue();        // Fatma Metwally
 void testEmergency();    // Abdulaziz Abdulrahman Hassan + Abdulrahman mohamed ali
 void testDoctorList();   // Abdelrahman Roshdy Abdelsattar
 void testStack();        // Zeyad abdallah gamal
 void testBST();          // Fatma tamer sobhy + Ahmed Abo Amer El-sagher
 void testHashTable();    // Ahmed Hazem Mohamed
-void testIntegration();  // Abdelrahman Ahmed Sayed (shared models / QA)
+void testSearching();    // Abdelrahman Ahmed Sayed
+void testHospitalMap();  // Ibrahim Ahmed Mohamed
+void testIntegration();  // Ibrahim Ahmed Mohamed
 
-// Every test function reports its totals here so the final summary is correct.
-void recordResult(const std::string& section, int passed, int failed);
+int runAllTests();       // returns the number of failed checks
 
-// Runs every test and prints a summary. Returns the total number of failed checks.
-int runSystemTests();
+#endif
