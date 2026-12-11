@@ -1,109 +1,58 @@
 #include "SystemTests.h"
 #include "PatientHashTable.h"
 #include <iostream>
-#include <string>
 
 // Owner: Ahmed Hazem Mohamed
 
-namespace {
-
-int passed = 0;
-int failed = 0;
-
-void check(const std::string& name, bool ok) {
-    if (ok) { std::cout << "  [PASS] " << name << "\n"; passed++; }
-    else    { std::cout << "  [FAIL] " << name << "\n"; failed++; }
-}
-
-Patient makePatient(int id, const std::string& nid, const std::string& name, int age,
-                    const std::string& gender) {
-    Patient p;
-    p.id = id;
-    p.nationalID = nid;
-    p.name = name;
-    p.age = age;
-    p.gender = gender;
-    return p;
-}
-
-} // namespace
-
 void testHashTable() {
-    passed = 0;
-    failed = 0;
-    std::cout << "\n--- Hash Table Tests ---\n";
+    section("F. Patient Records - Hash Table");
+    hashTable records(11);                      // small table so a collision happens
+    patientType a(1, "29801011234567", "Ahmed", "Ali");
+    patientType b(2, "29902021234567", "Mona", "Hassan");
+    patientType c(3, "30003031234567", "Omar", "Khaled");
+    patientType d(4, "30104041234567", "Sara", "Mahmoud");
+    records.insertRecord(a);
+    records.insertRecord(b);
+    records.insertRecord(c);
+    records.insertRecord(d);
+    records.insertRecord(patientType(5, "29801011234578", "Youssef", "Adel"));   // same bucket as Ahmed
+    std::cout << "  chaining, HTSize = 11, h(X) = X mod 11:\n";
+    records.print(std::cout);
 
-    PatientHashTable t;
+    check(hashNationalID("29801011234567", 11) == 29801011234567LL % 11, "h(X) equals X mod HTSize");
+    check(hashNationalID("29801011234578", 11) == hashNationalID("29801011234567", 11),
+          "Youssef and Ahmed are synonyms (collision) -> same chain");
+    check(records.count() == 5, "5 records inserted");
+    check(!records.insertRecord(a), "duplicate National ID rejected");
+    patientRecord* r = records.searchRecord("30003031234567");
+    check(r != nullptr && r->info.getID() == 3, "search by National ID finds Omar");
+    r->history.push({3, 1, "2026-12-01", "Fever", "Paracetamol"});
+    check(records.searchRecord("30003031234567")->history.size() == 1, "record keeps the visit history");
+    check(records.deleteRecord("29902021234567") && records.searchRecord("29902021234567") == nullptr,
+          "delete removes the record");
+    check(!records.deleteRecord("00000000000000"), "deleting a missing record fails");
 
-    check("insert first patient", t.insertRecord(makePatient(1, "29901010101234", "Ali Hassan", 25, "Male")));
-    check("count is 1", t.count() == 1);
+    // Open addressing. Keys from Lec 9: 12, 22, 32 all hash to 2 in a table of 10.
+    probingHashTable linear(10, LINEAR_PROBING);
+    linear.insert(patientType(12, "00000000000012"));
+    linear.insert(patientType(22, "00000000000022"));
+    linear.insert(patientType(32, "00000000000032"));
+    check(linear.lastProbes() == 3, "linear probing: 32 checks slots 2, 3 and lands on 4");
+    linear.remove("00000000000022");
+    std::cout << "  linear probing after deleting 22:\n";
+    linear.print(std::cout);
+    patientType found;
+    check(linear.search("00000000000032", found) && found.getID() == 32,
+          "tombstone keeps the chain: 32 is still found after deleting 22");
 
-    auto found = t.searchRecord("29901010101234");
-    check("search finds Ali", found.has_value() && found->name == "Ali Hassan");
-    check("search for id that is not there", !t.searchRecord("99999999999999").has_value());
-
-    check("duplicate national id rejected", !t.insertRecord(makePatient(2, "29901010101234", "Other", 30, "Male")));
-    check("count still 1", t.count() == 1);
-    check("old record not changed", t.searchRecord("29901010101234")->name == "Ali Hassan");
-
-    check("empty national id rejected", !t.insertRecord(makePatient(3, "", "No ID", 20, "Male")));
-
-    t.insertRecord(makePatient(4, "00123456789012", "Mona", 22, "Female"));
-    check("leading zero kept", t.searchRecord("00123456789012").has_value());
-    check("without the zeros it is a different id", !t.searchRecord("123456789012").has_value());
-
-    check("delete Ali", t.deleteRecord("29901010101234"));
-    check("Ali not found after delete", !t.searchRecord("29901010101234").has_value());
-    check("delete same id again fails", !t.deleteRecord("29901010101234"));
-    check("delete id that never existed", !t.deleteRecord("55555555555555"));
-    check("count is 1 after delete", t.count() == 1);
-
-    check("insert Ali again after delete", t.insertRecord(makePatient(1, "29901010101234", "Ali Hassan", 25, "Male")));
-
-    PatientHashTable empty;
-    check("search in empty table", !empty.searchRecord("11111111111111").has_value());
-    check("delete in empty table", !empty.deleteRecord("11111111111111"));
-    check("empty table isEmpty", empty.isEmpty());
-
-    PatientHashTable small(1);
-    small.insertRecord(makePatient(1, "30000000000001", "A", 20, "Male"));
-    small.insertRecord(makePatient(2, "30000000000002", "B", 21, "Female"));
-    small.insertRecord(makePatient(3, "30000000000003", "C", 22, "Male"));
-
-    check("3 patients in same bucket", small.count() == 3);
-    check("collision find A", small.searchRecord("30000000000001")->name == "A");
-    check("collision find B", small.searchRecord("30000000000002")->name == "B");
-    check("collision find C", small.searchRecord("30000000000003")->name == "C");
-
-    check("delete middle of chain", small.deleteRecord("30000000000002"));
-    check("B is gone", !small.searchRecord("30000000000002").has_value());
-    check("A and C still there", small.searchRecord("30000000000001").has_value() &&
-                                 small.searchRecord("30000000000003").has_value());
-    check("delete first of chain", small.deleteRecord("30000000000003"));
-    check("delete last one left", small.deleteRecord("30000000000001"));
-    check("table empty again", small.isEmpty());
-
-    PatientHashTable many(11);
-    bool allInserted = true;
-    for (int i = 0; i < 200; i++) {
-        std::string nid = std::to_string(10000000000000LL + i);
-        if (!many.insertRecord(makePatient(i, nid, "Patient" + std::to_string(i), 20, "Male")))
-            allInserted = false;
-    }
-    check("200 inserts work", allInserted && many.count() == 200);
-
-    bool allFound = true;
-    for (int i = 0; i < 200; i++) {
-        std::string nid = std::to_string(10000000000000LL + i);
-        auto p = many.searchRecord(nid);
-        if (!p || p->id != i)
-            allFound = false;
-    }
-    check("all 200 found", allFound);
-
-    many.clear();
-    check("clear works", many.isEmpty() && !many.searchRecord("10000000000000").has_value());
-
-    std::cout << "HashTable result: " << passed << " passed, " << failed << " failed.\n";
-    recordResult("HashTable", passed, failed);
+    // Lec 9 example: 89, 18, 49, 58 with (t + i^2) % 10
+    probingHashTable quadratic(10, QUADRATIC_PROBING);
+    quadratic.insert(patientType(89, "00000000000089"));
+    quadratic.insert(patientType(18, "00000000000018"));
+    quadratic.insert(patientType(49, "00000000000049"));
+    quadratic.insert(patientType(58, "00000000000058"));
+    std::cout << "  quadratic probing with 89, 18, 49, 58:\n";
+    quadratic.print(std::cout);
+    check(quadratic.search("00000000000049", found) && quadratic.lastProbes() == 2, "49 goes to slot 0 (9+1)");
+    check(quadratic.search("00000000000058", found) && quadratic.lastProbes() == 3, "58 goes to slot 2 (8+4)");
 }

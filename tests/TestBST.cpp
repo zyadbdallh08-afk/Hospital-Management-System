@@ -1,120 +1,56 @@
 #include "SystemTests.h"
 #include "PatientBST.h"
 #include <iostream>
-#include <string>
-#include <vector>
+#include <sstream>
 
-// Owner: Ahmed Abo Amer El-sagher (tests for insert/search by Fatma tamer sobhy and delete/inorder)
+// Fatma tamer sobhy (insert / search / tree info) + Ahmed Abo Amer El-sagher (traversals / delete)
 
-namespace {
-
-
-int passed = 0, failed = 0;
-
-void check(bool condition, const std::string& message) {
-    if (condition) { std::cout << "  [PASS] " << message << "\n"; passed++; }
-    else { std::cout << "  [FAIL] " << message << "\n"; failed++; }
+static std::string inorderOf(const bSearchTreeType<int>& tree) {
+    std::ostringstream out;
+    tree.inorderTraversal(out);
+    return out.str();
 }
-
-Patient makePatient(int id) {
-    Patient p;
-    p.id = id;
-    p.nationalID = "2990101" + std::to_string(1000000 + id);
-    p.name = "Patient" + std::to_string(id);
-    p.age = 30;
-    p.gender = "M";
-    return p;
-}
-
-std::vector<int> idsOf(const PatientBST& tree) {
-    std::vector<int> ids;
-    for (const Patient& p : tree.inorder())
-        ids.push_back(p.id);
-    return ids;
-}
-
-void fillTree(PatientBST& tree) {
-    int keys[] = { 50, 30, 70, 20, 40, 60, 80, 65 };
-    for (int k : keys)
-        tree.insert(makePatient(k));
-}
-
-} // namespace
 
 void testBST() {
-    passed = 0;
-    failed = 0;
-    std::cout << "\n--- PatientBST Tests ---\n";
-    {
-        PatientBST t;
-        check(t.inorder().empty(), "empty tree: inorder is empty");
-        check(!t.search(50).has_value(), "empty tree: search finds nothing");
-        check(!t.deletePatient(50), "empty tree: delete returns false");
-    }
-    {
-        PatientBST t;
-        fillTree(t);
-        check(idsOf(t) == std::vector<int>({ 20, 30, 40, 50, 60, 65, 70, 80 }), "insert: inorder is ascending");
-        check(!t.insert(makePatient(50)), "duplicate ID (root) is rejected");
-        check(!t.insert(makePatient(65)), "duplicate ID (leaf) is rejected");
-        check(idsOf(t).size() == 8, "duplicate ID: tree is unchanged");
-        check(t.search(40).has_value() && t.search(40)->name == "Patient40", "search: existing ID is found with its data");
-        check(!t.search(99).has_value(), "search: missing ID is not found");
-    }
-    {
-        PatientBST t;
-        fillTree(t);
-        check(!t.deletePatient(99), "delete missing ID returns false");
-        check(idsOf(t) == std::vector<int>({ 20, 30, 40, 50, 60, 65, 70, 80 }), "delete missing ID: tree is unchanged");
-    }
-    {
-        PatientBST t;
-        fillTree(t);
-        check(t.deletePatient(20), "delete leaf: returns true");
-        check(idsOf(t) == std::vector<int>({ 30, 40, 50, 60, 65, 70, 80 }), "delete leaf: inorder is correct");
-        check(!t.search(20).has_value(), "delete leaf: ID is no longer found");
-    }
-    {
-        PatientBST t;
-        fillTree(t);
-        check(t.deletePatient(60), "delete node with a right child only: returns true");
-        check(idsOf(t) == std::vector<int>({ 20, 30, 40, 50, 65, 70, 80 }), "delete node with a right child only: inorder is correct");
-        check(t.search(65).has_value(), "delete node with a right child only: its child is still found");
-    }
-    {
-        PatientBST t;
-        t.insert(makePatient(10));
-        t.insert(makePatient(5));
-        t.insert(makePatient(3));
-        check(t.deletePatient(5), "delete node with a left child only: returns true");
-        check(idsOf(t) == std::vector<int>({ 3, 10 }), "delete node with a left child only: inorder is correct");
-    }
-    {
-        PatientBST t;
-        fillTree(t);
-        check(t.deletePatient(70), "delete node with two children (70): returns true");
-        check(idsOf(t) == std::vector<int>({ 20, 30, 40, 50, 60, 65, 80 }), "delete node with two children (70): inorder is correct");
-        check(t.deletePatient(30), "delete node with two children (30): returns true");
-        check(idsOf(t) == std::vector<int>({ 20, 40, 50, 60, 65, 80 }), "delete node with two children (30): inorder is correct");
-    }
-    {
-        PatientBST t;
-        fillTree(t);
-        check(t.deletePatient(50), "delete root: returns true");
-        check(idsOf(t) == std::vector<int>({ 20, 30, 40, 60, 65, 70, 80 }), "delete root: inorder is correct");
-        check(!t.search(50).has_value(), "delete root: ID is no longer found");
-        check(!t.deletePatient(50), "delete the same ID twice: second call returns false");
-    }
-    {
-        PatientBST t;
-        fillTree(t);
-        int order[] = { 50, 20, 80, 30, 70, 65, 40, 60 };
-        for (int id : order)
-            t.deletePatient(id);
-        check(t.inorder().empty(), "delete all: tree is empty");
-        check(t.insert(makePatient(10)), "reuse after empty: insert works");
-        check(idsOf(t) == std::vector<int>({ 10 }), "reuse after empty: tree is correct");
-    }
-    std::cout << "PatientBST result: " << passed << " passed, " << failed << " failed.\n";
-    recordResult("BST", passed, failed);
+    section("E. Patient Search - Binary Search Tree");
+    bSearchTreeType<patientType> patients;
+    int ids[] = {50, 30, 70, 20, 40, 60, 80};
+    const char* names[] = {"Ahmed", "Mona", "Omar", "Sara", "Youssef", "Nour", "Laila"};
+    for (int i = 0; i < 7; i++)
+        patients.insert(patientType(ids[i], "2990101123450" + std::to_string(i), names[i], "Ali", 20 + i));
+    std::cout << "  inorder (sorted by ID):\n";
+    patients.inorderTraversal(std::cout, "\n");
+
+    // ---- Fatma tamer sobhy ----
+    patientType* found = patients.search(patientType(40));
+    check(found != nullptr && found->getFirstName() == "Youssef", "search(40) returns the stored patient (Youssef)");
+    check(patients.search(patientType(45)) == nullptr, "search(45) -> not found");
+    check(!patients.insert(patientType(30)), "duplicate ID rejected");
+    check(patients.treeNodeCount() == 7 && patients.treeLeavesCount() == 4 && patients.treeHeight() == 3,
+          "7 nodes, 4 leaves, height 3");
+
+    // ---- Ahmed Abo Amer El-sagher ----
+    bSearchTreeType<int> tree;
+    int keys[] = {60, 50, 70, 30, 53, 80, 35, 57, 75, 32, 40, 77, 48, 45};
+    for (int k : keys) tree.insert(k);
+    std::ostringstream pre, post;
+    tree.preorderTraversal(pre);
+    tree.postorderTraversal(post);
+    std::cout << "  inorder  : " << inorderOf(tree) << "\n  preorder : " << pre.str()
+              << "\n  postorder: " << post.str() << '\n';
+    check(pre.str().compare(0, 9, "60 50 30 ") == 0, "preorder visits the root first");
+    check(post.str().compare(post.str().size() - 3, 3, "60 ") == 0, "postorder visits the root last");
+
+    bSearchTreeType<int> before(tree);          // copy, to compare after deleting
+    tree.deleteNode(45);                        // case 1: leaf
+    tree.deleteNode(40);                        // case 2: no left subtree
+    tree.deleteNode(80);                        // case 3: no right subtree
+    tree.deleteNode(50);                        // case 4: two subtrees
+    std::cout << "  after deleting 45, 40, 80, 50: " << inorderOf(tree) << '\n';
+    check(inorderOf(tree) == "30 32 35 48 53 57 60 70 75 77 ", "all 4 delete cases keep the BST order");
+    check(!tree.deleteNode(99), "deleting a missing key fails");
+    check(before.treeNodeCount() == 14, "copied tree was not changed");
+
+    tree.destroyTree();
+    check(tree.isEmpty() && tree.treeHeight() == 0, "destroyTree empties the tree");
 }
