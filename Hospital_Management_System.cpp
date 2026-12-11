@@ -1,2168 +1,2093 @@
-// Hospital Management System - Data Structures Project (C++17)
-// ALL team parts merged into ONE file. Build:  g++ -std=c++17 Hospital_Management_System.cpp -o hospital
+// Hospital Management System - Data Structures project, NINU 2026/2027
+// All parts in one file. Build:  g++ -std=c++17 Hospital_Management_System.cpp -o hospital
+// Run: ./hospital          -> runs and prints every part
+//      ./hospital --menu   -> interactive system
 
-#include <algorithm>
-#include <cctype>
-#include <charconv>
-#include <cstddef>
-#include <exception>
-#include <initializer_list>
+#include <cassert>
+#include <iomanip>
 #include <iostream>
 #include <limits>
-#include <map>
-#include <optional>
-#include <ostream>
-#include <stdexcept>
+#include <sstream>
 #include <string>
-#include <string_view>
-#include <system_error>
-#include <utility>
-#include <vector>
 
-// ======================================================================
+// ============================================================
 // include/Models.h
-// ======================================================================
-struct Patient {
-    int id{};
-    std::string nationalID;
-    std::string name;
-    int age{};
-    std::string gender;
+// ============================================================
+// Owner: Abdelrahman Ahmed Sayed - shared models
+// personType is the base class; patientType and doctorType inherit from it
+// (is-a relationship). Both redefine print() and call the base version with ::.
+
+template <class Type>
+struct nodeType {            // one node of a singly linked list (Lec 5)
+    Type info;
+    nodeType<Type>* link;
 };
 
-struct Doctor {
-    int id{};
-    std::string name;
+class personType {
+public:
+    personType(const std::string& first = "", const std::string& last = "")
+        : firstName(first), lastName(last) {}
+    virtual ~personType() {}
+
+    void setName(const std::string& first, const std::string& last) {
+        firstName = first;
+        lastName = last;
+    }
+    std::string getFirstName() const { return firstName; }
+    std::string getLastName() const { return lastName; }
+    std::string getName() const { return firstName + " " + lastName; }
+
+    virtual void print(std::ostream& out) const { out << getName(); }
+
+private:
+    std::string firstName;   // private: derived classes use the getters
+    std::string lastName;
+};
+
+class patientType : public personType {
+public:
+    patientType(int id = 0, const std::string& nationalID = "",
+                const std::string& first = "", const std::string& last = "",
+                int age = 0, char gender = 'M')
+        : personType(first, last), id(id), nationalID(nationalID), age(age), gender(gender) {}
+
+    int getID() const { return id; }
+    std::string getNationalID() const { return nationalID; }
+    int getAge() const { return age; }
+    char getGender() const { return gender; }
+
+    void print(std::ostream& out) const override {
+        out << "#" << id << " ";
+        personType::print(out);
+        out << " (NID " << nationalID << ", " << age << ", " << gender << ")";
+    }
+
+    // Patients are compared by ID, so the BST and the lists can order them.
+    bool operator==(const patientType& other) const { return id == other.id; }
+    bool operator!=(const patientType& other) const { return id != other.id; }
+    bool operator<(const patientType& other) const { return id < other.id; }
+    bool operator>(const patientType& other) const { return id > other.id; }
+    bool operator>=(const patientType& other) const { return id >= other.id; }
+
+private:
+    int id;
+    std::string nationalID;
+    int age;
+    char gender;
+};
+
+class doctorType : public personType {
+public:
+    doctorType(int id = 0, const std::string& first = "", const std::string& last = "",
+               const std::string& specialization = "")
+        : personType(first, last), id(id), specialization(specialization) {}
+
+    int getID() const { return id; }
+    std::string getSpecialization() const { return specialization; }
+
+    void print(std::ostream& out) const override {
+        out << "Dr. ";
+        personType::print(out);
+        out << " [" << id << ", " << specialization << "]";
+    }
+
+    bool operator==(const doctorType& other) const { return id == other.id; }
+    bool operator!=(const doctorType& other) const { return id != other.id; }
+    bool operator<(const doctorType& other) const { return id < other.id; }
+    bool operator>(const doctorType& other) const { return id > other.id; }
+    bool operator>=(const doctorType& other) const { return id >= other.id; }
+
+private:
+    int id;
     std::string specialization;
 };
 
-struct VisitRecord {
-    int patientID{};
-    int doctorID{};
+// One operator<< works for every person because print() is virtual.
+inline std::ostream& operator<<(std::ostream& out, const personType& person) {
+    person.print(out);
+    return out;
+}
+
+struct visitRecord {
+    int patientID;
+    int doctorID;
     std::string date;
     std::string diagnosis;
     std::string treatment;
 };
 
-enum class Severity { Normal = 1, Critical = 2 };
+inline std::ostream& operator<<(std::ostream& out, const visitRecord& v) {
+    return out << v.date << " | Dr " << v.doctorID << " | " << v.diagnosis << " -> " << v.treatment;
+}
 
-// ======================================================================
+enum severityType { NORMAL = 1, CRITICAL = 2 };
+
+// National ID must be exactly 14 digits; age has to be realistic.
+inline bool isValidPatient(const patientType& p) {
+    if (p.getID() <= 0 || p.getFirstName().empty()) return false;
+    if (p.getAge() < 0 || p.getAge() > 130) return false;
+    std::string nid = p.getNationalID();
+    if (nid.length() != 14) return false;
+    for (char c : nid)
+        if (c < '0' || c > '9') return false;
+    return true;
+}
+
+// ============================================================
 // include/PatientQueue.h
-// ======================================================================
-// Owner: Fatma Metwally
-class PatientQueue {
+// ============================================================
+// Owner: Fatma Metwally - A. Patients (Queue, FIFO)
+// queueADT lists the operations; queueType keeps them in a circular dynamic array,
+// linkedQueueType keeps them in linked nodes (never full). The hospital uses queueType
+// for the waiting line, and the hospital map uses linkedQueueType for BFS.
+
+template <class Type>
+class queueADT {
 public:
-    void initialize(std::size_t capacity);
-    bool enqueue(const Patient& patient);
-    std::optional<Patient> dequeue();
-    std::optional<Patient> front() const;
-    std::optional<Patient> back() const;
-    bool isEmpty() const;
-    bool isFull() const;
-    void destroy();
-    std::size_t count() const;
-    int estimateWaitingTime(int minutesPerPatient) const;
-private:
-    std::vector<Patient> data_;
-    std::size_t head_ = 0, size_ = 0;
+    virtual ~queueADT() {}
+    virtual void initializeQueue() = 0;
+    virtual bool isEmptyQueue() const = 0;
+    virtual bool isFullQueue() const = 0;
+    virtual Type front() const = 0;
+    virtual Type back() const = 0;
+    virtual bool enqueue(const Type& item) = 0;
+    virtual bool dequeue(Type& item) = 0;
 };
 
-// ======================================================================
+// ---------------- array implementation (circular) ----------------
+template <class Type>
+class queueType : public queueADT<Type> {
+public:
+    queueType(int queueSize = 100) {
+        maxQueueSize = queueSize > 0 ? queueSize : 100;
+        list = new Type[maxQueueSize];
+        initializeQueue();
+    }
+    ~queueType() { destroyQueue(); }
+
+    void initializeQueue() override {           // O(1)
+        if (list == nullptr) list = new Type[maxQueueSize];
+        queueFront = 0;
+        queueRear = maxQueueSize - 1;
+        count = 0;
+    }
+
+    void destroyQueue() {                       // O(1) - frees the array
+        delete[] list;
+        list = nullptr;                         // avoid a dangling pointer
+        count = 0;
+    }
+
+    bool isEmptyQueue() const override { return count == 0; }
+    bool isFullQueue() const override { return list == nullptr || count == maxQueueSize; }
+    int size() const { return count; }
+    int capacity() const { return maxQueueSize; }
+
+    Type front() const override {
+        assert(!isEmptyQueue());
+        return list[queueFront];
+    }
+    Type back() const override {
+        assert(!isEmptyQueue());
+        return list[queueRear];
+    }
+
+    bool enqueue(const Type& item) override {   // O(1)
+        if (isFullQueue()) return false;
+        queueRear = (queueRear + 1) % maxQueueSize;   // wrap around: circular array
+        list[queueRear] = item;
+        count++;
+        return true;
+    }
+
+    bool dequeue(Type& item) override {         // O(1)
+        if (isEmptyQueue()) return false;
+        item = list[queueFront];
+        queueFront = (queueFront + 1) % maxQueueSize;
+        count--;
+        return true;
+    }
+
+    // Each doctor is a server and one visit takes transactionTime minutes.
+    // A new patient waits until everyone already in the line has been served.
+    int estimateWaitingTime(int transactionTime, int servers = 1) const {
+        if (transactionTime <= 0 || servers <= 0) return 0;
+        int rounds = (count + servers - 1) / servers;
+        return rounds * transactionTime;
+    }
+
+private:
+    int maxQueueSize;
+    int count;
+    int queueFront;
+    int queueRear;
+    Type* list;
+
+    queueType(const queueType&);                // copying is not needed
+    queueType& operator=(const queueType&);
+};
+
+// ---------------- linked implementation ----------------
+template <class Type>
+class linkedQueueType : public queueADT<Type> {
+public:
+    linkedQueueType() : queueFront(nullptr), queueRear(nullptr), count(0) {}
+    ~linkedQueueType() { initializeQueue(); }
+
+    void initializeQueue() override {           // O(n) - deletes every node
+        while (queueFront != nullptr) {
+            nodeType<Type>* temp = queueFront;
+            queueFront = queueFront->link;
+            delete temp;
+        }
+        queueRear = nullptr;
+        count = 0;
+    }
+
+    bool isEmptyQueue() const override { return queueFront == nullptr; }
+    bool isFullQueue() const override { return false; }   // full only if memory runs out
+    int size() const { return count; }
+
+    Type front() const override {
+        assert(queueFront != nullptr);
+        return queueFront->info;
+    }
+    Type back() const override {
+        assert(queueRear != nullptr);
+        return queueRear->info;
+    }
+
+    bool enqueue(const Type& item) override {   // O(1)
+        nodeType<Type>* newNode = new nodeType<Type>;
+        newNode->info = item;
+        newNode->link = nullptr;
+        if (queueFront == nullptr)
+            queueFront = newNode;
+        else
+            queueRear->link = newNode;
+        queueRear = newNode;
+        count++;
+        return true;
+    }
+
+    bool dequeue(Type& item) override {         // O(1)
+        if (isEmptyQueue()) return false;
+        nodeType<Type>* temp = queueFront;
+        item = temp->info;
+        queueFront = queueFront->link;
+        if (queueFront == nullptr) queueRear = nullptr;
+        delete temp;
+        count--;
+        return true;
+    }
+
+private:
+    nodeType<Type>* queueFront;
+    nodeType<Type>* queueRear;
+    int count;
+
+    linkedQueueType(const linkedQueueType&);
+    linkedQueueType& operator=(const linkedQueueType&);
+};
+
+// ============================================================
 // include/EmergencyQueue.h
-// ======================================================================
-// Owners: Abdulaziz Abdulrahman Hassan (heap: insert / remove / peek)
-//         Abdulrahman mohamed ali     (severity update: findPatient / updateSeverity / reHeapify)
-// Binary max-heap: Critical before Normal, ties broken by arrival order.
-class EmergencyQueue {
-public:
-    // --- Abdulaziz Abdulrahman Hassan ---
-    bool insert(const Patient& patient, Severity severity);
-    std::optional<Patient> removeHighestPriority();
-    std::optional<Patient> peek() const;
-    bool isEmpty() const;
-    std::size_t count() const;
+// ============================================================
+// B. Emergency patients - Priority Queue built as a binary max-heap
+// stored in a dynamic array (node i -> children 2i+1 and 2i+2).
+// Higher priority is served first; equal priorities keep arrival order.
+//   Abdulaziz Abdulrahman Hassan : insert, removeHighest, peek, isEmpty, heapify
+//   Abdulrahman mohamed ali      : findItem, updatePriority, reHeapify
 
-    // --- Abdulrahman mohamed ali ---
-    int findPatient(int patientID) const;   // index in the heap, or -1 if missing
-    bool updateSeverity(int patientID, Severity severity);
+template <class Type>
+class priorityQueueType {
+public:
+    priorityQueueType(int size = 10) {
+        maxSize = size > 0 ? size : 10;
+        heap = new heapNode[maxSize];
+        length = 0;
+        arrivals = 0;
+    }
+    ~priorityQueueType() { delete[] heap; }
+
+    // ---------- Abdulaziz Abdulrahman Hassan ----------
+    bool isEmpty() const { return length == 0; }
+    int size() const { return length; }
+
+    // O(log n) heap repair, plus O(n) to reject an item that is already waiting.
+    bool insert(const Type& item, int priority) {
+        if (findItem(item) != -1) return false;
+        if (length == maxSize) grow();
+        heap[length].info = item;
+        heap[length].priority = priority;
+        heap[length].arrival = arrivals++;
+        heapifyUp(length);
+        length++;
+        return true;
+    }
+
+    bool removeHighest(Type& item) {            // O(log n)
+        if (isEmpty()) return false;
+        item = heap[0].info;
+        heap[0] = heap[length - 1];
+        length--;
+        heapifyDown(0);
+        return true;
+    }
+
+    Type peek() const {                         // O(1)
+        assert(!isEmpty());
+        return heap[0].info;
+    }
+
+    int peekPriority() const {
+        assert(!isEmpty());
+        return heap[0].priority;
+    }
+
+    // ---------- Abdulrahman mohamed ali ----------
+    // Sequential search (Lec 9): the heap is not sorted, so we check every slot. O(n)
+    int findItem(const Type& item) const {
+        for (int i = 0; i < length; i++)
+            if (heap[i].info == item) return i;
+        return -1;
+    }
+
+    bool updatePriority(const Type& item, int newPriority) {
+        int index = findItem(item);
+        if (index == -1) return false;
+        heap[index].priority = newPriority;
+        reHeapify(index);
+        return true;
+    }
 
 private:
-    struct Entry { Patient patient; Severity severity; std::size_t order; };
-    std::vector<Entry> heap_;
-    std::size_t nextOrder_ = 0;
+    struct heapNode {
+        Type info;
+        int priority;
+        int arrival;
+    };
+    heapNode* heap;
+    int length;
+    int maxSize;
+    int arrivals;
 
-    bool higherPriority(const Entry& a, const Entry& b) const;
-    void heapifyUp(std::size_t index);
-    void heapifyDown(std::size_t index);
-    void reHeapify(std::size_t index);       // Abdulrahman mohamed ali
+    bool higher(const heapNode& a, const heapNode& b) const {
+        if (a.priority != b.priority) return a.priority > b.priority;
+        return a.arrival < b.arrival;           // first come, first served
+    }
+
+    void heapifyUp(int index) {
+        while (index > 0) {
+            int parent = (index - 1) / 2;
+            if (!higher(heap[index], heap[parent])) break;
+            swapNodes(index, parent);
+            index = parent;
+        }
+    }
+
+    void heapifyDown(int index) {
+        while (true) {
+            int left = 2 * index + 1;
+            int right = left + 1;
+            int largest = index;
+            if (left < length && higher(heap[left], heap[largest])) largest = left;
+            if (right < length && higher(heap[right], heap[largest])) largest = right;
+            if (largest == index) break;
+            swapNodes(index, largest);
+            index = largest;
+        }
+    }
+
+    // After a priority change the node may need to move up or down. O(log n)
+    void reHeapify(int index) {
+        if (index > 0 && higher(heap[index], heap[(index - 1) / 2]))
+            heapifyUp(index);
+        else
+            heapifyDown(index);
+    }
+
+    void swapNodes(int i, int j) {
+        heapNode temp = heap[i];
+        heap[i] = heap[j];
+        heap[j] = temp;
+    }
+
+    // Dynamic array (Lec 4): allocate a bigger array, copy, free the old one.
+    void grow() {
+        heapNode* bigger = new heapNode[maxSize * 2];
+        for (int i = 0; i < length; i++)
+            bigger[i] = heap[i];
+        delete[] heap;
+        heap = bigger;
+        maxSize *= 2;
+    }
+
+    priorityQueueType(const priorityQueueType&);
+    priorityQueueType& operator=(const priorityQueueType&);
 };
 
-// ======================================================================
+// ============================================================
 // include/DoctorList.h
-// ======================================================================
-// Owner: Abdelrahman Roshdy Abdelsattar
-class DoctorList {
-public:
-    DoctorList() = default;
-    ~DoctorList();
-    DoctorList(const DoctorList&) = delete;
-    DoctorList& operator=(const DoctorList&) = delete;
-    void initialize();
-    bool insertDoctor(const Doctor& doctor);
-    bool deleteDoctor(int doctorID);
-    std::vector<Doctor> traverseForward() const;
-    std::vector<Doctor> traverseBackward() const;
-private:
-    struct Node { Doctor doctor; Node* prev = nullptr; Node* next = nullptr; };
-    Node* head_ = nullptr;
-    Node* tail_ = nullptr;
+// ============================================================
+// Owner: Abdelrahman Roshdy Abdelsattar - C. Doctors (Doubly Linked List)
+// Every node has next and back pointers, so the list can be printed both ways.
+// Items stay sorted by key (doctor ID), like the ordered list in Lec 6-7.
+
+template <class Type>
+struct dNodeType {
+    Type info;
+    dNodeType<Type>* next;
+    dNodeType<Type>* back;
 };
 
-// ======================================================================
+template <class Type>
+class doublyLinkedList {
+public:
+    doublyLinkedList() : first(nullptr), last(nullptr), count(0) {}
+    doublyLinkedList(const doublyLinkedList& other) : first(nullptr), last(nullptr), count(0) {
+        copyList(other);
+    }
+    const doublyLinkedList& operator=(const doublyLinkedList& other) {
+        if (this != &other) copyList(other);
+        return *this;
+    }
+    ~doublyLinkedList() { destroy(); }
+
+    void initializeList() { destroy(); }
+    bool isEmptyList() const { return first == nullptr; }
+    int length() const { return count; }
+
+    void destroy() {                            // O(n)
+        while (first != nullptr) {
+            dNodeType<Type>* temp = first;
+            first = first->next;
+            delete temp;
+        }
+        last = nullptr;
+        count = 0;
+    }
+
+    Type front() const {
+        assert(first != nullptr);
+        return first->info;
+    }
+    Type back() const {
+        assert(last != nullptr);
+        return last->info;
+    }
+
+    // The list is sorted, so we can stop as soon as we pass the item. O(n)
+    bool search(const Type& searchItem) const {
+        dNodeType<Type>* current = first;
+        while (current != nullptr && current->info < searchItem)
+            current = current->next;
+        return current != nullptr && current->info == searchItem;
+    }
+
+    // Four cases: empty list, at the beginning, at the end, in the middle. O(n)
+    bool insert(const Type& insertItem) {
+        dNodeType<Type>* current = first;
+        dNodeType<Type>* trailCurrent = nullptr;
+        while (current != nullptr && current->info < insertItem) {
+            trailCurrent = current;
+            current = current->next;
+        }
+        if (current != nullptr && current->info == insertItem)
+            return false;                       // duplicate ID
+
+        dNodeType<Type>* newNode = new dNodeType<Type>;
+        newNode->info = insertItem;
+        newNode->next = current;
+        newNode->back = trailCurrent;
+
+        if (first == nullptr) {                 // case 1: empty list
+            first = last = newNode;
+        } else if (current == first) {          // case 2: new first node
+            first->back = newNode;
+            first = newNode;
+        } else if (current == nullptr) {        // case 3: new last node
+            trailCurrent->next = newNode;
+            last = newNode;
+        } else {                                // case 4: between two nodes
+            trailCurrent->next = newNode;
+            current->back = newNode;
+        }
+        count++;
+        return true;
+    }
+
+    // Four cases: empty list, first node, somewhere in the list, not found. O(n)
+    bool deleteNode(const Type& deleteItem) {
+        if (first == nullptr) return false;     // case 1
+
+        dNodeType<Type>* current = first;
+        while (current != nullptr && current->info < deleteItem)
+            current = current->next;
+        if (current == nullptr || current->info != deleteItem)
+            return false;                       // case 4
+
+        if (current == first) {                 // case 2
+            first = first->next;
+            if (first != nullptr) first->back = nullptr;
+            else last = nullptr;
+        } else {                                // case 3
+            current->back->next = current->next;
+            if (current->next != nullptr) current->next->back = current->back;
+            else last = current->back;
+        }
+        delete current;
+        count--;
+        return true;
+    }
+
+    void print(std::ostream& out, const char* separator = " ") const {          // forward
+        for (dNodeType<Type>* current = first; current != nullptr; current = current->next)
+            out << current->info << separator;
+    }
+
+    void reversePrint(std::ostream& out, const char* separator = " ") const {   // backward
+        for (dNodeType<Type>* current = last; current != nullptr; current = current->back)
+            out << current->info << separator;
+    }
+
+private:
+    dNodeType<Type>* first;
+    dNodeType<Type>* last;
+    int count;
+
+    void copyList(const doublyLinkedList& other) {
+        destroy();
+        for (dNodeType<Type>* current = other.first; current != nullptr; current = current->next) {
+            dNodeType<Type>* newNode = new dNodeType<Type>;   // build forward: add at the end
+            newNode->info = current->info;
+            newNode->next = nullptr;
+            newNode->back = last;
+            if (last == nullptr) first = newNode;
+            else last->next = newNode;
+            last = newNode;
+            count++;
+        }
+    }
+};
+
+// ============================================================
 // include/MedicalStack.h
-// ======================================================================
-// Owner: Zeyad abdallah gamal
-// Medical history of ONE patient, stored as a stack (LIFO).
-// The newest visit is always on top, so it is the first one we see.
-// Built on a singly linked list: the head of the list is the top of the stack.
-class MedicalStack {
+// ============================================================
+// Owner: Zeyad abdallah gamal - D. Patient Medical History (Stack, LIFO)
+// stackADT lists the operations. stackType is the array version (Lec 7) and
+// linkedStackType is the linked version (Lec 8). Each patient's history is a
+// linkedStackType<visitRecord>, so the newest visit is always on top.
+
+template <class Type>
+class stackADT {
 public:
-    MedicalStack() = default;
-    ~MedicalStack();
-
-    // The system keeps one stack per patient inside a std::map,
-    // so the stack has to be safely copyable and movable.
-    MedicalStack(const MedicalStack& other);
-    MedicalStack& operator=(const MedicalStack& other);
-    MedicalStack(MedicalStack&& other) noexcept;
-    MedicalStack& operator=(MedicalStack&& other) noexcept;
-
-    void push(const VisitRecord& record);
-    std::optional<VisitRecord> pop();
-    std::optional<VisitRecord> peek() const;
-    bool isEmpty() const;
-
-    int size() const;
-    void clear();
-    void print(std::ostream& out) const;   // newest visit first, does not change the stack
-
-private:
-    struct Node {
-        VisitRecord record;
-        Node* next;
-    };
-
-    Node* top_ = nullptr;
-    int count_ = 0;
-
-    void copyFrom(const MedicalStack& other);
+    virtual ~stackADT() {}
+    virtual void initializeStack() = 0;
+    virtual bool isEmptyStack() const = 0;
+    virtual bool isFullStack() const = 0;
+    virtual bool push(const Type& newItem) = 0;
+    virtual Type top() const = 0;               // "peek" in the project sheet
+    virtual bool pop() = 0;
 };
 
-// ======================================================================
+// ---------------- array implementation ----------------
+template <class Type>
+class stackType : public stackADT<Type> {
+public:
+    stackType(int stackSize = 100) {
+        maxStackSize = stackSize > 0 ? stackSize : 100;
+        stackTop = 0;
+        list = new Type[maxStackSize];
+    }
+    stackType(const stackType& other) : list(nullptr) { copyStack(other); }
+    const stackType& operator=(const stackType& other) {
+        if (this != &other) copyStack(other);
+        return *this;
+    }
+    ~stackType() { delete[] list; }
+
+    void initializeStack() override { stackTop = 0; }
+    bool isEmptyStack() const override { return stackTop == 0; }
+    bool isFullStack() const override { return stackTop == maxStackSize; }
+    int size() const { return stackTop; }
+
+    bool push(const Type& newItem) override {   // O(1)
+        if (isFullStack()) return false;        // overflow
+        list[stackTop] = newItem;
+        stackTop++;
+        return true;
+    }
+
+    Type top() const override {                 // O(1)
+        assert(stackTop != 0);
+        return list[stackTop - 1];
+    }
+
+    bool pop() override {                       // O(1)
+        if (isEmptyStack()) return false;       // underflow
+        stackTop--;
+        return true;
+    }
+
+private:
+    int maxStackSize;
+    int stackTop;       // number of items; the top item is list[stackTop - 1]
+    Type* list;
+
+    void copyStack(const stackType& other) {
+        delete[] list;
+        maxStackSize = other.maxStackSize;
+        stackTop = other.stackTop;
+        list = new Type[maxStackSize];
+        for (int i = 0; i < stackTop; i++)
+            list[i] = other.list[i];
+    }
+};
+
+// ---------------- linked implementation ----------------
+template <class Type>
+class linkedStackType : public stackADT<Type> {
+public:
+    linkedStackType() : stackTop(nullptr), count(0) {}
+    linkedStackType(const linkedStackType& other) : stackTop(nullptr), count(0) { copyStack(other); }
+    const linkedStackType& operator=(const linkedStackType& other) {
+        if (this != &other) copyStack(other);
+        return *this;
+    }
+    ~linkedStackType() { initializeStack(); }
+
+    void initializeStack() override {           // O(n) - deletes every node
+        while (stackTop != nullptr) {
+            nodeType<Type>* temp = stackTop;
+            stackTop = stackTop->link;
+            delete temp;
+        }
+        count = 0;
+    }
+
+    bool isEmptyStack() const override { return stackTop == nullptr; }
+    bool isFullStack() const override { return false; }   // only if memory runs out
+    int size() const { return count; }
+
+    bool push(const Type& newItem) override {   // O(1)
+        nodeType<Type>* newNode = new nodeType<Type>;
+        newNode->info = newItem;
+        newNode->link = stackTop;
+        stackTop = newNode;
+        count++;
+        return true;
+    }
+
+    Type top() const override {                 // O(1)
+        assert(stackTop != nullptr);
+        return stackTop->info;
+    }
+
+    bool pop() override {                       // O(1)
+        if (stackTop == nullptr) return false;  // underflow
+        nodeType<Type>* temp = stackTop;
+        stackTop = stackTop->link;
+        delete temp;
+        count--;
+        return true;
+    }
+
+private:
+    nodeType<Type>* stackTop;
+    int count;
+
+    // Copies the nodes in the same order, so the top stays on top.
+    void copyStack(const linkedStackType& other) {
+        initializeStack();
+        nodeType<Type>* last = nullptr;
+        for (nodeType<Type>* current = other.stackTop; current != nullptr; current = current->link) {
+            nodeType<Type>* newNode = new nodeType<Type>;
+            newNode->info = current->info;
+            newNode->link = nullptr;
+            if (last == nullptr) stackTop = newNode;
+            else last->link = newNode;
+            last = newNode;
+        }
+        count = other.count;
+    }
+};
+
+// The stack is passed by value, so the copy constructor makes a copy and we can
+// pop it freely to print newest -> oldest without touching the real history.
+template <class Type>
+void printStack(linkedStackType<Type> history, std::ostream& out) {
+    if (history.isEmptyStack()) {
+        out << "  (no visits)\n";
+        return;
+    }
+    int number = 1;
+    while (!history.isEmptyStack()) {
+        out << "  " << number++ << ". " << history.top() << '\n';
+        history.pop();
+    }
+}
+
+// ============================================================
 // include/PatientBST.h
-// ======================================================================
-// Owners: Fatma tamer sobhy (insert / search) + Ahmed Abo Amer El-sagher (delete / inorder)
-class PatientBST {
-public:
-    PatientBST() = default;
-    ~PatientBST();
+// ============================================================
+// E. Patient Search - Binary Search Tree
+// binaryTreeType has what every binary tree needs (traversals, height, counts, copy).
+// bSearchTreeType inherits all of it and adds the BST rules: left < root < right.
+//   Fatma tamer sobhy        : binaryTreeType (height, counts, copy, destroy), search, insert
+//   Ahmed Abo Amer El-sagher : inorder / preorder / postorder traversals, deleteNode (4 cases)
 
-    PatientBST(const PatientBST&) = delete;
-    PatientBST& operator=(const PatientBST&) = delete;
-
-    bool insert(const Patient& patient);
-    std::optional<Patient> search(int patientID) const;
-    bool deletePatient(int patientID);
-    std::vector<Patient> inorder() const;
-
-private:
-    struct Node {
-        Patient patient;
-        Node* left = nullptr;
-        Node* right = nullptr;
-    };
-
-    Node* root_ = nullptr;
-
-    Node* createNode(const Patient& patient);
-    Node* findMin(Node* node) const;
-    Node* erase(Node* node, int patientID, bool& removed);
-    void inorderNodes(const Node* node, std::vector<Patient>& result) const;
+template <class elemType>
+struct binaryTreeNode {
+    elemType info;
+    binaryTreeNode<elemType>* llink;
+    binaryTreeNode<elemType>* rlink;
 };
 
-// ======================================================================
+template <class elemType>
+class binaryTreeType {
+public:
+    binaryTreeType() : root(nullptr) {}
+    binaryTreeType(const binaryTreeType& other) : root(nullptr) { copyTree(root, other.root); }
+    const binaryTreeType& operator=(const binaryTreeType& other) {
+        if (this != &other) {
+            destroyTree(root);
+            copyTree(root, other.root);
+        }
+        return *this;
+    }
+    virtual ~binaryTreeType() { destroyTree(root); }
+
+    // ---------- Fatma tamer sobhy ----------
+    bool isEmpty() const { return root == nullptr; }
+    int treeHeight() const { return height(root); }
+    int treeNodeCount() const { return nodeCount(root); }
+    int treeLeavesCount() const { return leavesCount(root); }
+    void destroyTree() { destroyTree(root); }
+
+    // Each derived tree decides how these work (pure virtual -> abstract class).
+    virtual elemType* search(const elemType& searchItem) const = 0;
+    virtual bool insert(const elemType& insertItem) = 0;
+    virtual bool deleteNode(const elemType& deleteItem) = 0;
+
+    // ---------- Ahmed Abo Amer El-sagher ----------
+    void inorderTraversal(std::ostream& out, const char* sep = " ") const { inorder(root, out, sep); }
+    void preorderTraversal(std::ostream& out, const char* sep = " ") const { preorder(root, out, sep); }
+    void postorderTraversal(std::ostream& out, const char* sep = " ") const { postorder(root, out, sep); }
+
+protected:
+    binaryTreeNode<elemType>* root;     // protected so the BST can use it directly
+
+private:
+    // ---------- Fatma tamer sobhy ----------
+    // Height = number of nodes on the longest path from the root to a leaf (Lec 10).
+    int height(binaryTreeNode<elemType>* p) const {
+        if (p == nullptr) return 0;
+        int left = height(p->llink), right = height(p->rlink);
+        return 1 + (left > right ? left : right);
+    }
+    int nodeCount(binaryTreeNode<elemType>* p) const {
+        if (p == nullptr) return 0;
+        return 1 + nodeCount(p->llink) + nodeCount(p->rlink);
+    }
+    int leavesCount(binaryTreeNode<elemType>* p) const {
+        if (p == nullptr) return 0;
+        if (p->llink == nullptr && p->rlink == nullptr) return 1;
+        return leavesCount(p->llink) + leavesCount(p->rlink);
+    }
+    void destroyTree(binaryTreeNode<elemType>*& p) {      // postorder: children first
+        if (p == nullptr) return;
+        destroyTree(p->llink);
+        destroyTree(p->rlink);
+        delete p;
+        p = nullptr;
+    }
+    void copyTree(binaryTreeNode<elemType>*& copied, binaryTreeNode<elemType>* other) {
+        if (other == nullptr) {
+            copied = nullptr;
+            return;
+        }
+        copied = new binaryTreeNode<elemType>;
+        copied->info = other->info;
+        copyTree(copied->llink, other->llink);
+        copyTree(copied->rlink, other->rlink);
+    }
+
+    // ---------- Ahmed Abo Amer El-sagher ----------
+    void inorder(binaryTreeNode<elemType>* p, std::ostream& out, const char* sep) const {
+        if (p == nullptr) return;
+        inorder(p->llink, out, sep);        // left, node, right
+        out << p->info << sep;
+        inorder(p->rlink, out, sep);
+    }
+    void preorder(binaryTreeNode<elemType>* p, std::ostream& out, const char* sep) const {
+        if (p == nullptr) return;
+        out << p->info << sep;              // node, left, right
+        preorder(p->llink, out, sep);
+        preorder(p->rlink, out, sep);
+    }
+    void postorder(binaryTreeNode<elemType>* p, std::ostream& out, const char* sep) const {
+        if (p == nullptr) return;
+        postorder(p->llink, out, sep);      // left, right, node
+        postorder(p->rlink, out, sep);
+        out << p->info << sep;
+    }
+};
+
+template <class elemType>
+class bSearchTreeType : public binaryTreeType<elemType> {
+public:
+    using binaryTreeType<elemType>::root;
+
+    // ---------- Fatma tamer sobhy ----------
+    // Each comparison discards one subtree: O(log n) on a balanced tree, O(n) worst case.
+    elemType* search(const elemType& searchItem) const override {
+        binaryTreeNode<elemType>* current = root;
+        while (current != nullptr) {
+            if (current->info == searchItem) return &current->info;
+            current = searchItem < current->info ? current->llink : current->rlink;
+        }
+        return nullptr;
+    }
+
+    bool insert(const elemType& insertItem) override {
+        binaryTreeNode<elemType>* current = root;
+        binaryTreeNode<elemType>* trailCurrent = nullptr;
+        while (current != nullptr) {
+            if (current->info == insertItem) return false;    // IDs are unique
+            trailCurrent = current;
+            current = insertItem < current->info ? current->llink : current->rlink;
+        }
+        binaryTreeNode<elemType>* newNode = new binaryTreeNode<elemType>;
+        newNode->info = insertItem;
+        newNode->llink = newNode->rlink = nullptr;
+
+        if (trailCurrent == nullptr) root = newNode;
+        else if (insertItem < trailCurrent->info) trailCurrent->llink = newNode;
+        else trailCurrent->rlink = newNode;
+        return true;
+    }
+
+    // ---------- Ahmed Abo Amer El-sagher ----------
+    bool deleteNode(const elemType& deleteItem) override {
+        binaryTreeNode<elemType>* current = root;
+        binaryTreeNode<elemType>* trailCurrent = nullptr;
+        while (current != nullptr && current->info != deleteItem) {
+            trailCurrent = current;
+            current = deleteItem < current->info ? current->llink : current->rlink;
+        }
+        if (current == nullptr) return false;   // not in the tree
+
+        if (current == root) deleteFromTree(root);
+        else if (deleteItem < trailCurrent->info) deleteFromTree(trailCurrent->llink);
+        else deleteFromTree(trailCurrent->rlink);
+        return true;
+    }
+
+private:
+    // p is the parent's link to the node, so changing p fixes the parent too.
+    void deleteFromTree(binaryTreeNode<elemType>*& p) {
+        binaryTreeNode<elemType>* temp = p;
+        if (p->llink == nullptr && p->rlink == nullptr) {   // case 1: leaf
+            p = nullptr;
+        } else if (p->llink == nullptr) {                   // case 2: only right subtree
+            p = p->rlink;
+        } else if (p->rlink == nullptr) {                   // case 3: only left subtree
+            p = p->llink;
+        } else {                                            // case 4: two subtrees
+            // Replace with the largest item of the left subtree (inorder predecessor).
+            binaryTreeNode<elemType>* current = p->llink;
+            binaryTreeNode<elemType>* trailCurrent = nullptr;
+            while (current->rlink != nullptr) {
+                trailCurrent = current;
+                current = current->rlink;
+            }
+            p->info = current->info;
+            if (trailCurrent == nullptr) p->llink = current->llink;
+            else trailCurrent->rlink = current->llink;
+            temp = current;
+        }
+        delete temp;
+    }
+};
+
+// ============================================================
 // include/PatientHashTable.h
-// ======================================================================
-// Owner: Ahmed Hazem Mohamed
-// Patient records indexed by National ID. Separate chaining with manual linked nodes.
-class PatientHashTable {
-public:
-    explicit PatientHashTable(int bucketCount = 101);
-    ~PatientHashTable();
-    PatientHashTable(const PatientHashTable&) = delete;
-    PatientHashTable& operator=(const PatientHashTable&) = delete;
+// ============================================================
+// Owner: Ahmed Hazem Mohamed - F. Patient Records (Hash Table, key = National ID)
+// hashTable           : chaining (open hashing) - the table the hospital uses.
+// probingHashTable    : open addressing (closed hashing) with linear or quadratic
+//                       probing and tombstones for deletion (Lec 9).
+// Hash function for both: h(X) = X mod HTSize, where X is the 14-digit National ID.
 
-    bool insertRecord(const Patient& patient);
-    std::optional<Patient> searchRecord(const std::string& nationalID) const;
-    bool deleteRecord(const std::string& nationalID);
-
-    int count() const;
-    bool isEmpty() const;
-    void clear();
-    void display(std::ostream& out) const;
-
-private:
-    struct HashNode {
-        Patient data;
-        HashNode* next;
-    };
-
-    HashNode** table_;
-    int size_;
-    int total_;
-
-    int hashFunction(const std::string& nationalID) const;
-    HashNode* findNode(const std::string& nationalID) const;
+// What we keep for one patient: personal data + the visit history (composition).
+struct patientRecord {
+    patientType info;
+    linkedStackType<visitRecord> history;
 };
 
-// ======================================================================
-// include/Validation.h
-// ======================================================================
-bool isValidPatient(const Patient& patient);
+int hashNationalID(const std::string& nationalID, int tableSize);
 
-// ======================================================================
+class hashTable {
+public:
+    hashTable(int tableSize = 101);
+    ~hashTable();
+
+    bool insertRecord(const patientType& patient);              // O(1) average
+    patientRecord* searchRecord(const std::string& nationalID); // O(1) average
+    bool deleteRecord(const std::string& nationalID);           // O(1) average
+    int count() const { return length; }
+    bool isEmpty() const { return length == 0; }
+    void print(std::ostream& out) const;                        // one line per non-empty bucket
+
+private:
+    struct hashNode {
+        patientRecord record;
+        hashNode* link;
+    };
+    hashNode** table;   // dynamic array of chain heads
+    int HTSize;
+    int length;
+
+    hashTable(const hashTable&);
+    hashTable& operator=(const hashTable&);
+};
+
+enum probeType { LINEAR_PROBING, QUADRATIC_PROBING };
+
+class probingHashTable {
+public:
+    probingHashTable(int tableSize, probeType probe);
+    ~probingHashTable();
+
+    bool insert(const patientType& patient);
+    bool search(const std::string& nationalID, patientType& found) const;
+    bool remove(const std::string& nationalID);
+    int lastProbes() const { return probes; }   // slots checked by the last operation
+    void print(std::ostream& out) const;
+
+private:
+    enum slotStatus { EMPTY, OCCUPIED, DELETED };
+    patientType* table;
+    slotStatus* status;
+    int HTSize;
+    probeType probe;
+    mutable int probes;
+
+    int probeIndex(int t, int i) const;          // i-th slot of the probe sequence
+    int findSlot(const std::string& nationalID) const;
+
+    probingHashTable(const probingHashTable&);
+    probingHashTable& operator=(const probingHashTable&);
+};
+
+// ============================================================
+// include/HospitalMap.h
+// ============================================================
+// Owner: Ibrahim Ahmed Mohamed - hospital map (Graph, Lec 10)
+// Departments are vertices and corridors are undirected edges.
+// Stored as adjacency lists; BFS uses linkedQueueType (part A) and the route
+// is reversed with linkedStackType (part D).
+
+class hospitalMap {
+public:
+    hospitalMap(int maxDepartments = 20);
+    ~hospitalMap();
+
+    int addDepartment(const std::string& name);     // returns its vertex number
+    bool addCorridor(int from, int to);             // undirected edge
+    bool isEmpty() const { return gSize == 0; }
+    int findDepartment(const std::string& name) const;
+
+    void printGraph(std::ostream& out) const;            // adjacency lists
+    void printAdjacencyMatrix(std::ostream& out) const;  // built as a dynamic 2D array
+    void depthFirstTraversal(int start, std::ostream& out) const;
+    void breadthFirstTraversal(int start, std::ostream& out) const;
+    int shortestRoute(int from, int to, std::ostream& out) const;   // fewest corridors, -1 if none
+
+private:
+    int maxSize;
+    int gSize;
+    std::string* names;
+    nodeType<int>** graph;  // graph[v] = first node of v's adjacency list
+
+    void dft(int v, bool visited[], std::ostream& out) const;
+
+    hospitalMap(const hospitalMap&);
+    hospitalMap& operator=(const hospitalMap&);
+};
+
+// ============================================================
+// include/SearchAlgorithms.h
+// ============================================================
+// Owner: Abdelrahman Ahmed Sayed - searching (Lec 9)
+// Both functions count key comparisons, the measure used in the lecture analysis.
+
+// Works on any list, sorted or not. Best 1, worst n, average about n/2. O(n)
+template <class Type>
+int seqSearch(const Type list[], int length, const Type& item, int& comparisons) {
+    comparisons = 0;
+    for (int loc = 0; loc < length; loc++) {
+        comparisons++;
+        if (list[loc] == item) return loc;
+    }
+    return -1;
+}
+
+// Needs a sorted list. Halves the range each time: at most about 2*log2(n) + 2. O(log n)
+template <class Type>
+int binarySearch(const Type list[], int length, const Type& item, int& comparisons) {
+    int first = 0, last = length - 1;
+    comparisons = 0;
+    while (first <= last) {
+        int mid = (first + last) / 2;
+        comparisons++;
+        if (list[mid] == item) return mid;
+        comparisons++;
+        if (list[mid] > item) last = mid - 1;
+        else first = mid + 1;
+    }
+    return -1;
+}
+
+// ============================================================
 // include/SystemTests.h
-// ======================================================================
-// One test function per data structure (each owner keeps their own file in tests/).
+// ============================================================
+// Owner: Abdelrahman Ahmed Sayed - testing
+// Each member has one test function in tests/. main() runs all of them.
+
+void check(bool condition, const std::string& message);
+void section(const std::string& title);
+
+void testModels();       // Abdelrahman Ahmed Sayed
 void testQueue();        // Fatma Metwally
 void testEmergency();    // Abdulaziz Abdulrahman Hassan + Abdulrahman mohamed ali
 void testDoctorList();   // Abdelrahman Roshdy Abdelsattar
 void testStack();        // Zeyad abdallah gamal
 void testBST();          // Fatma tamer sobhy + Ahmed Abo Amer El-sagher
 void testHashTable();    // Ahmed Hazem Mohamed
-void testIntegration();  // Abdelrahman Ahmed Sayed (shared models / QA)
+void testSearching();    // Abdelrahman Ahmed Sayed
+void testHospitalMap();  // Ibrahim Ahmed Mohamed
+void testIntegration();  // Ibrahim Ahmed Mohamed
 
-// Every test function reports its totals here so the final summary is correct.
-void recordResult(const std::string& section, int passed, int failed);
+int runAllTests();       // returns the number of failed checks
 
-// Runs every test and prints a summary. Returns the total number of failed checks.
-int runSystemTests();
-
-// ======================================================================
+// ============================================================
 // include/HospitalSystem.h
-// ======================================================================
-// Owner: Ibrahim Ahmed Mohamed (system integration / main menu)
+// ============================================================
+// Owner: Ibrahim Ahmed Mohamed - integration
+// hospitalSystem HAS-A queue, a priority queue, a doctor list, a BST, a hash table
+// and a map (composition, Lec 3). A patient is found by ID in the BST, and the BST
+// gives the National ID that opens the full record (and history) in the hash table.
 
-
-
-class HospitalSystem {
+class hospitalSystem {
 public:
-    void run();
-    bool registerPatient(const Patient& patient);
+    hospitalSystem();
+
+    bool registerPatient(const patientType& patient);      // BST + hash table
     bool deletePatient(int patientID);
+    patientType* findPatient(int patientID) const;          // BST
+    patientRecord* findRecord(int patientID);               // BST -> hash table
+
+    bool joinWaitingLine(int patientID);
+    bool joinEmergency(int patientID, severityType severity);
+    bool updateSeverity(int patientID, severityType severity);
+    bool callNextPatient(patientType& patient);             // emergency first, then the line
+
+    bool addDoctor(const doctorType& doctor) { return doctors.insert(doctor); }
+    bool removeDoctor(int doctorID) { return doctors.deleteNode(doctorType(doctorID)); }
+    bool recordVisit(const visitRecord& visit);
+
+    void loadSampleData();
+    void run();                                             // interactive menu
 
 private:
-    enum class QueueType { Normal, Emergency };
-    enum class CareStatus { Available, Waiting, InConsultation };
-
-    struct PatientCare {
-        MedicalStack history;
-        CareStatus status = CareStatus::Available;
-    };
-
-    PatientQueue normalQueue_;
-    EmergencyQueue emergencyQueue_;
-    DoctorList doctors_;
-    PatientBST patients_;
-    PatientHashTable records_;
-    std::map<int, PatientCare> careByID_; // One visit stack and service status per registered ID.
-    bool normalQueueReady_ = false;
-    bool doctorsReady_ = false;
-
-    PatientQueue& normalQueue();
-    DoctorList& doctorList();
-    void normalMenu();
-    void emergencyMenu();
-    void doctorsMenu();
-    void historyMenu();
-    void joinQueue(QueueType queue);
-    void callNextPatient(QueueType queue);
-    void completeVisit(int patientID, PatientCare& care);
-    void searchByPatientID() const;
+    queueType<patientType> waitingLine;
+    priorityQueueType<patientType> emergency;
+    doublyLinkedList<doctorType> doctors;
+    bSearchTreeType<patientType> patientsByID;
+    hashTable records;
+    hospitalMap map;
 };
 
-// ======================================================================
-// src/BSTOperations.cpp
-// ======================================================================
-// Owner: Ahmed Abo Amer El-sagher  (deletion and inorder traversal)
-// Works on the same tree as PatientBST.cpp (Fatma tamer sobhy).
-
-PatientBST::Node* PatientBST::findMin(Node* node) const {
-    while (node != nullptr && node->left != nullptr) {
-        node = node->left;
-    }
-    return node;
-}
-
-PatientBST::Node* PatientBST::erase(Node* node, int patientID, bool& removed) {
-    if (node == nullptr) {
-        return nullptr;
-    }
-
-    if (patientID < node->patient.id) {
-        node->left = erase(node->left, patientID, removed);
-    } else if (patientID > node->patient.id) {
-        node->right = erase(node->right, patientID, removed);
-    } else {
-        removed = true;
-
-        if (node->left == nullptr) {
-            Node* child = node->right;
-            delete node;
-            return child;
-        }
-        if (node->right == nullptr) {
-            Node* child = node->left;
-            delete node;
-            return child;
-        }
-
-        Node* successor = findMin(node->right);
-        node->patient = successor->patient;
-        bool removedSuccessor = false;
-        node->right = erase(node->right, successor->patient.id, removedSuccessor);
-    }
-    return node;
-}
-
-bool PatientBST::deletePatient(int patientID) {
-    bool removed = false;
-    root_ = erase(root_, patientID, removed);
-    return removed;
-}
-
-void PatientBST::inorderNodes(const Node* node, std::vector<Patient>& result) const {
-    if (node == nullptr) {
-        return;
-    }
-    inorderNodes(node->left, result);
-    result.push_back(node->patient);
-    inorderNodes(node->right, result);
-}
-
-std::vector<Patient> PatientBST::inorder() const {
-    std::vector<Patient> result;
-    inorderNodes(root_, result);
-    return result;
-}
-
-// ======================================================================
-// src/DoctorList.cpp
-// ======================================================================
-// Owner: Abdelrahman Roshdy Abdelsattar
-// Doctors are kept in a manual doubly linked list (head_ / tail_, next / prev).
-
-DoctorList::~DoctorList() {
-    initialize();
-}
-
-// Deletes every node and resets head_ and tail_.
-void DoctorList::initialize() {
-    Node* current = head_;
-    while (current != nullptr) {
-        Node* next = current->next;
-        delete current;
-        current = next;
-    }
-    head_ = tail_ = nullptr;
-}
-
-// Rejects a duplicate doctor ID, otherwise appends at the tail.
-bool DoctorList::insertDoctor(const Doctor& doctor) {
-    Node* current = head_;
-    while (current != nullptr) {
-        if (current->doctor.id == doctor.id)
-            return false;
-        current = current->next;
-    }
-
-    Node* node = new Node;
-    node->doctor = doctor;
-
-    if (head_ == nullptr) {
-        head_ = tail_ = node;
-    } else {
-        tail_->next = node;
-        node->prev = tail_;
-        tail_ = node;
-    }
-    return true;
-}
-
-// Four cases: only node, head, tail, middle. Pointers are fixed before delete.
-bool DoctorList::deleteDoctor(int doctorID) {
-    Node* node = head_;
-    while (node != nullptr && node->doctor.id != doctorID) {
-        node = node->next;
-    }
-    if (node == nullptr)
-        return false;
-
-    if (node == head_) {
-        if (node == tail_) {
-            head_ = tail_ = nullptr;
-        } else {
-            head_ = head_->next;
-            head_->prev = nullptr;
-        }
-    } else if (node == tail_) {
-        tail_ = tail_->prev;
-        tail_->next = nullptr;
-    } else {
-        node->prev->next = node->next;
-        node->next->prev = node->prev;
-    }
-
-    delete node;
-    return true;
-}
-
-std::vector<Doctor> DoctorList::traverseForward() const {
-    std::vector<Doctor> result;
-    for (Node* current = head_; current != nullptr; current = current->next)
-        result.push_back(current->doctor);
-    return result;
-}
-
-std::vector<Doctor> DoctorList::traverseBackward() const {
-    std::vector<Doctor> result;
-    for (Node* current = tail_; current != nullptr; current = current->prev)
-        result.push_back(current->doctor);
-    return result;
-}
-
-// ======================================================================
-// src/EmergencyQueue.cpp
-// ======================================================================
-// Owner: Abdulaziz Abdulrahman Hassan
-// Insert is O(n) because of the duplicate-ID check; heap repair is O(log n).
-
-bool EmergencyQueue::insert(const Patient& patient, Severity severity) {
-    for (const Entry& entry : heap_) {
-        if (entry.patient.id == patient.id) return false;
-    }
-    heap_.push_back({patient, severity, nextOrder_++});
-    heapifyUp(heap_.size() - 1);
-    return true;
-}
-
-std::optional<Patient> EmergencyQueue::removeHighestPriority() {
-    if (isEmpty()) return std::nullopt;
-    Patient removed = heap_.front().patient;
-    heap_.front() = heap_.back();
-    heap_.pop_back();
-    if (!isEmpty()) heapifyDown(0);
-    return removed;
-}
-
-std::optional<Patient> EmergencyQueue::peek() const {
-    if (isEmpty()) return std::nullopt;
-    return heap_.front().patient;
-}
-
-bool EmergencyQueue::isEmpty() const { return heap_.empty(); }
-
-std::size_t EmergencyQueue::count() const { return heap_.size(); }
-
-bool EmergencyQueue::higherPriority(const Entry& a, const Entry& b) const {
-    if (a.severity != b.severity) return a.severity > b.severity;
-    return a.order < b.order;
-}
-
-void EmergencyQueue::heapifyUp(std::size_t index) {
-    while (index > 0) {
-        std::size_t parent = (index - 1) / 2;
-        if (!higherPriority(heap_[index], heap_[parent])) break;
-        std::swap(heap_[index], heap_[parent]);
-        index = parent;
-    }
-}
-
-void EmergencyQueue::heapifyDown(std::size_t index) {
-    while (true) {
-        std::size_t left = 2 * index + 1;
-        std::size_t right = 2 * index + 2;
-        std::size_t best = index;
-        if (left < heap_.size() && higherPriority(heap_[left], heap_[best])) best = left;
-        if (right < heap_.size() && higherPriority(heap_[right], heap_[best])) best = right;
-        if (best == index) break;
-        std::swap(heap_[index], heap_[best]);
-        index = best;
-    }
-}
-
-// ======================================================================
-// src/EmergencySeverity.cpp
-// ======================================================================
-// Owner: Abdulrahman mohamed ali
-// Changes a patient's severity inside the SAME heap, then repairs the heap order.
-
-// O(n): sequential search over the heap vector.
-int EmergencyQueue::findPatient(int patientID) const {
-    for (std::size_t i = 0; i < heap_.size(); i++) {
-        if (heap_[i].patient.id == patientID) return static_cast<int>(i);
-    }
-    return -1;
-}
-
-bool EmergencyQueue::updateSeverity(int patientID, Severity severity) {
-    int index = findPatient(patientID);
-    if (index == -1) return false;
-    if (heap_[index].severity == severity) return true;
-    heap_[index].severity = severity;
-    reHeapify(static_cast<std::size_t>(index));
-    return true;
-}
-
-// O(log n): move the changed entry up or down until the heap rule holds again.
-void EmergencyQueue::reHeapify(std::size_t index) {
-    if (index > 0 && higherPriority(heap_[index], heap_[(index - 1) / 2]))
-        heapifyUp(index);
-    else
-        heapifyDown(index);
-}
-
-// ======================================================================
-// src/HospitalSystem.cpp
-// ======================================================================
-// Owner: Ibrahim Ahmed Mohamed (system integration / main menu)
-
-
-
-
-
-
-
-
-
-
-
-
-namespace {
-constexpr int normalQueueCapacity = 50;
-
-struct EndOfInput {};
-class IndexSyncError : public std::runtime_error {
-    using std::runtime_error::runtime_error;
-};
-
-std::string readText(std::string_view prompt) {
-    for (;;) {
-        std::cout << prompt;
-        std::string line;
-        if (!std::getline(std::cin, line)) throw EndOfInput{};
-
-        const auto first = line.find_first_not_of(" \t\r\n");
-        if (first != std::string::npos) {
-            const auto last = line.find_last_not_of(" \t\r\n");
-            return line.substr(first, last - first + 1);
-        }
-        std::cout << "Please enter a value.\n";
-    }
-}
-
-int readInt(std::string_view prompt, int minimum = 1,
-            int maximum = std::numeric_limits<int>::max()) {
-    for (;;) {
-        const auto text = readText(prompt);
-        int value{};
-        const char* end = text.data() + text.size();
-        const auto result = std::from_chars(text.data(), end, value);
-        if (result.ec == std::errc{} && result.ptr == end &&
-            value >= minimum && value <= maximum) {
-            return value;
-        }
-        std::cout << "Enter a whole number from " << minimum << " to " << maximum << ".\n";
-    }
-}
-
-int menu(std::string_view title, std::initializer_list<std::string_view> options,
-         std::string_view zero = "Back") {
-    std::cout << "\n=== " << title << " ===\n";
-    int number = 0;
-    for (auto option : options) std::cout << ++number << ". " << option << '\n';
-    std::cout << "0. " << zero << '\n';
-    return readInt("Choice: ", 0, number);
-}
-
-Patient readPatient() {
-    Patient p;
-    p.id = readInt("Patient ID: ");
-    p.nationalID = readText("National ID (14 digits): "); // Preserve leading zeroes.
-    p.name = readText("Full name: ");
-    p.age = readInt("Age: ", 0);
-    p.gender = readText("Gender: ");
-    return p;
-}
-
-Severity readSeverity() {
-    return readInt("Severity (1 Normal, 2 Critical): ", 1, 2) == 2
-        ? Severity::Critical : Severity::Normal;
-}
-
-void printPatient(const Patient& p) {
-    std::cout << "Patient " << p.id << " | " << p.name << " | National ID: "
-              << p.nationalID << " | Age: " << p.age << " | Gender: " << p.gender << '\n';
-}
-
-void showPatient(const std::optional<Patient>& patient, std::string_view emptyMessage) {
-    if (patient) printPatient(*patient);
-    else std::cout << emptyMessage << '\n';
-}
-
-void showVisit(const std::optional<VisitRecord>& visit) {
-    if (!visit) {
-        std::cout << "No visits on record.\n";
-        return;
-    }
-    std::cout << "Patient " << visit->patientID << " | Doctor " << visit->doctorID
-              << " | Date: " << visit->date << "\nDiagnosis: " << visit->diagnosis
-              << "\nTreatment: " << visit->treatment << '\n';
-}
-
-// The hash change is already applied. Undo it if the BST rejects the same change.
-template <typename ChangeTree, typename UndoHash>
-bool finishIndexChange(ChangeTree changeTree, UndoHash undoHash) {
-    std::exception_ptr originalFailure;
-    try {
-        if (changeTree()) return true;
-    } catch (...) {
-        originalFailure = std::current_exception();
-    }
-
-    bool restored = false;
-    try {
-        restored = undoHash();
-    } catch (...) {
-        throw IndexSyncError("The record index threw an error during rollback.");
-    }
-    if (!restored) throw IndexSyncError("The record index rejected the rollback.");
-    if (originalFailure) std::rethrow_exception(originalFailure);
-    return false;
-}
-} // namespace
-
-bool HospitalSystem::registerPatient(const Patient& patient) {
-    if (!isValidPatient(patient) || patients_.search(patient.id) ||
-        records_.searchRecord(patient.nationalID)) {
-        return false;
-    }
-
-    // Reserve the history before changing either index. Registration alone never queues a patient.
-    const auto [position, inserted] = careByID_.try_emplace(patient.id);
-    if (!inserted) return false;
-    try {
-        if (records_.insertRecord(patient) && finishIndexChange(
-                [&] { return patients_.insert(patient); },
-                [&] { return records_.deleteRecord(patient.nationalID); })) {
-            return true;
-        }
-    } catch (...) {
-        careByID_.erase(position);
-        throw;
-    }
-    careByID_.erase(position);
-    return false;
-}
-
-bool HospitalSystem::deletePatient(int patientID) {
-    const auto care = careByID_.find(patientID);
-    if (care == careByID_.end() || care->second.status != CareStatus::Available) return false;
-
-    const auto patient = patients_.search(patientID);
-    if (!patient) return false;
-    const auto record = records_.searchRecord(patient->nationalID);
-    if (!record || record->id != patientID) return false;
-
-    if (!records_.deleteRecord(patient->nationalID)) return false;
-    if (!finishIndexChange([&] { return patients_.deletePatient(patientID); },
-                           [&] { return records_.insertRecord(*record); })) {
-        return false;
-    }
-    careByID_.erase(care); // An explicitly deleted patient takes their visit history with them.
-    return true;
-}
-
-PatientQueue& HospitalSystem::normalQueue() {
-    if (!normalQueueReady_) {
-        normalQueue_.initialize(normalQueueCapacity);
-        normalQueueReady_ = true;
-    }
-    return normalQueue_;
-}
-
-DoctorList& HospitalSystem::doctorList() {
-    if (!doctorsReady_) {
-        doctors_.initialize();
-        doctorsReady_ = true;
-    }
-    return doctors_;
-}
-
-void HospitalSystem::joinQueue(QueueType queue) {
-    const int id = readInt("Registered patient ID: ");
-    const auto patient = patients_.search(id);
-    if (!patient) {
-        std::cout << "Register this patient first.\n";
-        return;
-    }
-    auto& care = careByID_.at(id);
-    if (care.status != CareStatus::Available) {
-        std::cout << "Patient is already waiting or in consultation.\n";
-        return;
-    }
-    const bool admitted = queue == QueueType::Normal
-        ? normalQueue().enqueue(*patient)
-        : emergencyQueue_.insert(*patient, readSeverity());
-    if (admitted) {
-        care.status = CareStatus::Waiting;
-        std::cout << "Patient added to the waiting queue.\n";
-    } else {
-        std::cout << "Queue rejected admission.\n";
-    }
-}
-
-void HospitalSystem::callNextPatient(QueueType queue) {
-    const auto patient = queue == QueueType::Normal
-        ? normalQueue().dequeue() : emergencyQueue_.removeHighestPriority();
-    if (!patient) {
-        std::cout << "Queue is empty.\n";
-        return;
-    }
-    careByID_.at(patient->id).status = CareStatus::InConsultation;
-    printPatient(*patient);
-    std::cout << "Consultation started. Record the visit in Medical history.\n";
-}
-
-void HospitalSystem::normalMenu() {
-    for (;;) {
-        switch (menu("Normal patients", {"Join queue", "Call next patient", "View first patient",
-                                         "View last patient", "Queue size and estimated wait"})) {
-        case 0: return;
-        case 1: joinQueue(QueueType::Normal); break;
-        case 2: callNextPatient(QueueType::Normal); break;
-        case 3: showPatient(normalQueue().front(), "Queue is empty."); break;
-        case 4: showPatient(normalQueue().back(), "Queue is empty."); break;
-        case 5: {
-            auto& queue = normalQueue();
-            const auto count = queue.count();
-            std::cout << "Patients waiting: " << count << " / " << normalQueueCapacity << '\n';
-            if (count == 0) {
-                std::cout << "Estimated wait: 0 minutes.\n";
-                break;
-            }
-            // The queue returns an int for count * minutes.
-            const int maxMinutes = std::numeric_limits<int>::max() / static_cast<int>(count);
-            const int minutes = readInt("Minutes per patient: ", 1, maxMinutes);
-            std::cout << "Estimated wait: " << queue.estimateWaitingTime(minutes) << " minutes.\n";
-            break;
-        }
-        }
-    }
-}
-
-void HospitalSystem::emergencyMenu() {
-    for (;;) {
-        switch (menu("Emergency patients", {"Join emergency queue", "Call highest priority",
-                                            "View highest priority", "Update severity"})) {
-        case 0: return;
-        case 1: joinQueue(QueueType::Emergency); break;
-        case 2: callNextPatient(QueueType::Emergency); break;
-        case 3: showPatient(emergencyQueue_.peek(), "Queue is empty."); break;
-        case 4: {
-            const int id = readInt("Emergency patient ID: ");
-            const bool updated = emergencyQueue_.updateSeverity(id, readSeverity());
-            std::cout << (updated ? "Severity updated.\n" : "Patient not in the emergency queue.\n");
-            break;
-        }
-        }
-    }
-}
-
-void HospitalSystem::doctorsMenu() {
-    for (;;) {
-        const int choice = menu("Doctors", {"Add doctor", "Remove doctor", "List forward",
-                                            "List backward"});
-        if (choice == 0) return;
-        auto& doctors = doctorList();
-        switch (choice) {
-        case 1: {
-            Doctor doctor;
-            doctor.id = readInt("Doctor ID: ");
-            doctor.name = readText("Doctor name: ");
-            doctor.specialization = readText("Specialization: ");
-            std::cout << (doctors.insertDoctor(doctor) ? "Doctor added.\n" : "Doctor not added.\n");
-            break;
-        }
-        case 2: {
-            const int id = readInt("Doctor ID: ");
-            std::cout << (doctors.deleteDoctor(id) ? "Doctor removed.\n" : "Doctor not found.\n");
-            break;
-        }
-        case 3:
-        case 4: {
-            const auto list = choice == 3 ? doctors.traverseForward() : doctors.traverseBackward();
-            if (list.empty()) std::cout << "No doctors registered.\n";
-            for (const Doctor& doctor : list) {
-                std::cout << doctor.id << " | " << doctor.name << " | " << doctor.specialization << '\n';
-            }
-            break;
-        }
-        }
-    }
-}
-
-void HospitalSystem::completeVisit(int patientID, PatientCare& care) {
-    if (care.status != CareStatus::InConsultation) {
-        std::cout << "Call this patient from a queue before recording a visit.\n";
-        return;
-    }
-
-    VisitRecord visit;
-    visit.patientID = patientID;
-    visit.doctorID = readInt("Attending doctor ID: ");
-    const auto doctors = doctorList().traverseForward();
-    const auto matchesDoctor = [&](const Doctor& doctor) { return doctor.id == visit.doctorID; };
-    if (std::none_of(doctors.begin(), doctors.end(), matchesDoctor)) {
-        std::cout << "Doctor not registered. Consultation is still open.\n";
-        return;
-    }
-    visit.date = readText("Visit date: ");
-    visit.diagnosis = readText("Diagnosis: ");
-    visit.treatment = readText("Treatment: ");
-    care.history.push(visit);
-    care.status = CareStatus::Available; // A failed push leaves the consultation open for retry.
-    std::cout << "Visit recorded.\n";
-}
-
-void HospitalSystem::historyMenu() {
-    for (;;) {
-        const int choice = menu("Medical history", {"Complete consultation and record visit",
-                                                     "View latest visit", "Remove latest visit",
-                                                     "View full history (newest first)"});
-        if (choice == 0) return;
-        const int id = readInt("Patient ID: ");
-        const auto entry = careByID_.find(id);
-        if (entry == careByID_.end()) {
-            std::cout << "Patient not found.\n";
-            continue;
-        }
-        auto& care = entry->second;
-        switch (choice) {
-        case 1: completeVisit(id, care); break;
-        case 2: showVisit(care.history.peek()); break;
-        case 3: {
-            const auto removed = care.history.pop();
-            if (removed) std::cout << "Removed visit:\n";
-            showVisit(removed);
-            break;
-        }
-        case 4:
-            std::cout << "Visits on record: " << care.history.size() << '\n';
-            care.history.print(std::cout);
-            break;
-        }
-    }
-}
-
-void HospitalSystem::searchByPatientID() const {
-    for (;;) {
-        switch (menu("Patient ID search", {"Find patient", "List patients in ID order"})) {
-        case 0: return;
-        case 1: showPatient(patients_.search(readInt("Patient ID: ")), "Patient not found."); break;
-        case 2: {
-            const auto list = patients_.inorder();
-            if (list.empty()) std::cout << "No patients registered.\n";
-            for (const auto& patient : list) printPatient(patient);
-            break;
-        }
-        }
-    }
-}
-
-void HospitalSystem::run() {
-    for (;;) {
-        try {
-            switch (menu("HOSPITAL MANAGEMENT SYSTEM", {"Normal patients", "Emergency patients",
-                         "Doctors", "Medical history", "Search by patient ID", "Search by national ID",
-                         "Register patient", "Delete patient", "Run system tests"}, "Exit")) {
-            case 0: return;
-            case 1: normalMenu(); break;
-            case 2: emergencyMenu(); break;
-            case 3: doctorsMenu(); break;
-            case 4: historyMenu(); break;
-            case 5: searchByPatientID(); break;
-            case 6:
-                showPatient(records_.searchRecord(readText("National ID: ")), "Patient not found.");
-                break;
-            case 7:
-                std::cout << (registerPatient(readPatient()) ? "Patient registered.\n"
-                                      : "Registration rejected. Check details and duplicate IDs.\n");
-                break;
-            case 8: {
-                const int id = readInt("Patient ID: ");
-                if (deletePatient(id)) std::cout << "Patient and visit history deleted.\n";
-                else std::cout << "Deletion rejected. Check the ID and any waiting or open visit.\n";
-                break;
-            }
-            case 9: runSystemTests(); break;
-            }
-        } catch (const EndOfInput&) {
-            return;
-        } catch (const IndexSyncError&) {
-            throw; // Stop if a failed index update cannot be reversed.
-        } catch (const std::exception& error) {
-            // Includes unfinished operations from the team's starter modules.
-            std::cout << "Operation failed: " << error.what() << '\n';
-        }
-    }
-}
-
-// ======================================================================
-// src/MedicalStack.cpp
-// ======================================================================
-// Owner: Zeyad abdallah gamal
-
-MedicalStack::~MedicalStack() {
-    clear();
-}
-
-MedicalStack::MedicalStack(const MedicalStack& other) {
-    copyFrom(other);
-}
-
-MedicalStack& MedicalStack::operator=(const MedicalStack& other) {
-    if (this != &other) {
-        clear();
-        copyFrom(other);
-    }
-    return *this;
-}
-
-MedicalStack::MedicalStack(MedicalStack&& other) noexcept
-    : top_(other.top_), count_(other.count_) {
-    other.top_ = nullptr;
-    other.count_ = 0;
-}
-
-MedicalStack& MedicalStack::operator=(MedicalStack&& other) noexcept {
-    if (this != &other) {
-        clear();
-        top_ = other.top_;
-        count_ = other.count_;
-        other.top_ = nullptr;
-        other.count_ = 0;
-    }
-    return *this;
-}
-
-// O(1): the new node becomes the top and points to the old top.
-void MedicalStack::push(const VisitRecord& record) {
-    top_ = new Node{record, top_};
-    count_++;
-}
-
-// O(1): take the top record, move top down one node, free the old node.
-std::optional<VisitRecord> MedicalStack::pop() {
-    if (isEmpty()) {
-        return std::nullopt;
-    }
-    Node* oldTop = top_;
-    VisitRecord record = oldTop->record;
-    top_ = oldTop->next;
-    delete oldTop;
-    count_--;
-    return record;
-}
-
-// O(1): look at the top record without removing it.
-std::optional<VisitRecord> MedicalStack::peek() const {
-    if (isEmpty()) {
-        return std::nullopt;
-    }
-    return top_->record;
-}
-
-bool MedicalStack::isEmpty() const {
-    return top_ == nullptr;
-}
-
-int MedicalStack::size() const {
-    return count_;
-}
-
-// O(n): free every node.
-void MedicalStack::clear() {
-    while (top_ != nullptr) {
-        Node* next = top_->next;
-        delete top_;
-        top_ = next;
-    }
-    count_ = 0;
-}
-
-void MedicalStack::print(std::ostream& out) const {
-    if (isEmpty()) {
-        out << "No visits recorded.\n";
-        return;
-    }
-    int number = 1;
-    for (Node* current = top_; current != nullptr; current = current->next) {
-        const VisitRecord& v = current->record;
-        out << number++ << ". " << v.date
-            << " | Doctor " << v.doctorID
-            << " | Diagnosis: " << v.diagnosis
-            << " | Treatment: " << v.treatment << '\n';
-    }
-}
-
-// Deep copy that keeps the same order (top stays top).
-// We walk the other list from top to bottom and append at the tail of ours.
-void MedicalStack::copyFrom(const MedicalStack& other) {
-    Node* tail = nullptr;
-    for (Node* current = other.top_; current != nullptr; current = current->next) {
-        Node* node = new Node{current->record, nullptr};
-        if (tail == nullptr) {
-            top_ = node;
-        } else {
-            tail->next = node;
-        }
-        tail = node;
-    }
-    count_ = other.count_;
-}
-
-// ======================================================================
-// src/PatientBST.cpp
-// ======================================================================
-// Owner: Fatma tamer sobhy  (node creation, destructor, insert, search)
-// Deletion and traversal (findMin, erase, deletePatient, inorder) are in
-// BSTOperations.cpp — owner: Ahmed Abo Amer El-sagher.
-
-// Allocate one node, copy the patient into it, and initialize both child pointers.
-PatientBST::Node* PatientBST::createNode(const Patient& patient) {
-    return new Node{patient, nullptr, nullptr};
-}
-
-// Release every node using postorder traversal: left subtree, right subtree, then node.
-PatientBST::~PatientBST() {
-    auto destroy = [](auto&& self, Node* node) -> void {
-        if (node == nullptr) {
-            return;
-        }
-        self(self, node->left);
-        self(self, node->right);
-        delete node;
-    };
-
-    destroy(destroy, root_);
-    root_ = nullptr;
-}
-
-// Insert by patient ID. IDs must be unique; a duplicate ID is rejected.
-bool PatientBST::insert(const Patient& patient) {
-    Node* parent = nullptr;
-    Node* current = root_;
-
-    while (current != nullptr) {
-        parent = current;
-
-        if (patient.id == current->patient.id) {
-            return false;
-        }
-        if (patient.id < current->patient.id) {
-            current = current->left;
-        } else {
-            current = current->right;
-        }
-    }
-
-    Node* newNode = createNode(patient);
-
-    if (parent == nullptr) {
-        root_ = newNode;
-    } else if (patient.id < parent->patient.id) {
-        parent->left = newNode;
-    } else {
-        parent->right = newNode;
-    }
-    return true;
-}
-
-// Search iteratively. Return a copy of the patient, or std::nullopt if not found.
-std::optional<Patient> PatientBST::search(int patientID) const {
-    const Node* current = root_;
-
-    while (current != nullptr) {
-        if (patientID == current->patient.id) {
-            return current->patient;
-        }
-        if (patientID < current->patient.id) {
-            current = current->left;
-        } else {
-            current = current->right;
-        }
-    }
-    return std::nullopt;
-}
-
-// ======================================================================
+// ============================================================
 // src/PatientHashTable.cpp
-// ======================================================================
+// ============================================================
 // Owner: Ahmed Hazem Mohamed
 
-PatientHashTable::PatientHashTable(int bucketCount) {
-    size_ = bucketCount;
-    if (size_ <= 0) size_ = 1;
-    total_ = 0;
-    table_ = new HashNode*[size_];
-    for (int i = 0; i < size_; i++)
-        table_[i] = nullptr;
+// The National ID is too big for an int, so X mod HTSize is built digit by digit:
+// (a*10 + d) mod m == ((a mod m)*10 + d) mod m. Leading zeros still count.
+int hashNationalID(const std::string& nationalID, int tableSize) {
+    long long h = 0;
+    for (char c : nationalID)
+        h = (h * 10 + (c - '0')) % tableSize;
+    return static_cast<int>(h);
 }
 
-PatientHashTable::~PatientHashTable() {
-    clear();
-    delete[] table_;
+// ===================== chaining =====================
+
+hashTable::hashTable(int tableSize) {
+    HTSize = tableSize > 0 ? tableSize : 101;
+    length = 0;
+    table = new hashNode*[HTSize];
+    for (int i = 0; i < HTSize; i++)
+        table[i] = nullptr;
 }
 
-// Polynomial rolling hash over the characters (leading zeros are kept).
-int PatientHashTable::hashFunction(const std::string& nationalID) const {
-    unsigned long long h = 0;
-    for (char c : nationalID) {
-        h = h * 31 + static_cast<unsigned char>(c);
+hashTable::~hashTable() {
+    for (int i = 0; i < HTSize; i++) {
+        while (table[i] != nullptr) {
+            hashNode* temp = table[i];
+            table[i] = table[i]->link;
+            delete temp;                        // also frees the visit history
+        }
     }
-    return static_cast<int>(h % static_cast<unsigned long long>(size_));
+    delete[] table;
 }
 
-PatientHashTable::HashNode* PatientHashTable::findNode(const std::string& nationalID) const {
-    HashNode* cur = table_[hashFunction(nationalID)];
-    while (cur != nullptr) {
-        if (cur->data.nationalID == nationalID)
-            return cur;
-        cur = cur->next;
-    }
+bool hashTable::insertRecord(const patientType& patient) {
+    if (searchRecord(patient.getNationalID()) != nullptr) return false;   // no duplicates
+    int index = hashNationalID(patient.getNationalID(), HTSize);
+    hashNode* newNode = new hashNode;
+    newNode->record.info = patient;
+    newNode->link = table[index];               // a collision just adds to the chain
+    table[index] = newNode;
+    length++;
+    return true;
+}
+
+patientRecord* hashTable::searchRecord(const std::string& nationalID) {
+    int index = hashNationalID(nationalID, HTSize);
+    for (hashNode* current = table[index]; current != nullptr; current = current->link)
+        if (current->record.info.getNationalID() == nationalID)
+            return &current->record;
     return nullptr;
 }
 
-// Rejects an empty or duplicate National ID. New node goes to the front of its chain.
-bool PatientHashTable::insertRecord(const Patient& patient) {
-    if (patient.nationalID.empty())
-        return false;
-    if (findNode(patient.nationalID) != nullptr)
-        return false;
+bool hashTable::deleteRecord(const std::string& nationalID) {
+    int index = hashNationalID(nationalID, HTSize);
+    hashNode* current = table[index];
+    hashNode* trailCurrent = nullptr;
+    while (current != nullptr && current->record.info.getNationalID() != nationalID) {
+        trailCurrent = current;
+        current = current->link;
+    }
+    if (current == nullptr) return false;
 
-    int index = hashFunction(patient.nationalID);
-    table_[index] = new HashNode{patient, table_[index]};
-    total_++;
+    if (trailCurrent == nullptr) table[index] = current->link;
+    else trailCurrent->link = current->link;
+    delete current;
+    length--;
     return true;
 }
 
-// Returns a copy of the record, or std::nullopt if it does not exist.
-std::optional<Patient> PatientHashTable::searchRecord(const std::string& nationalID) const {
-    const HashNode* node = findNode(nationalID);
-    if (node == nullptr) return std::nullopt;
-    return node->data;
-}
-
-bool PatientHashTable::deleteRecord(const std::string& nationalID) {
-    int index = hashFunction(nationalID);
-    HashNode* cur = table_[index];
-    HashNode* prev = nullptr;
-
-    while (cur != nullptr) {
-        if (cur->data.nationalID == nationalID) {
-            if (prev == nullptr)
-                table_[index] = cur->next;
-            else
-                prev->next = cur->next;
-
-            delete cur;
-            total_--;
-            return true;
-        }
-        prev = cur;
-        cur = cur->next;
-    }
-    return false;
-}
-
-int PatientHashTable::count() const { return total_; }
-
-bool PatientHashTable::isEmpty() const { return total_ == 0; }
-
-void PatientHashTable::clear() {
-    for (int i = 0; i < size_; i++) {
-        HashNode* cur = table_[i];
-        while (cur != nullptr) {
-            HashNode* temp = cur;
-            cur = cur->next;
-            delete temp;
-        }
-        table_[i] = nullptr;
-    }
-    total_ = 0;
-}
-
-void PatientHashTable::display(std::ostream& out) const {
-    if (total_ == 0) {
-        out << "No records\n";
-        return;
-    }
-    for (int i = 0; i < size_; i++) {
-        if (table_[i] == nullptr)
-            continue;
-        out << "Bucket " << i << ": ";
-        for (HashNode* cur = table_[i]; cur != nullptr; cur = cur->next) {
-            out << cur->data.nationalID << " (" << cur->data.name << ")";
-            if (cur->next != nullptr)
-                out << " -> ";
-        }
+void hashTable::print(std::ostream& out) const {
+    for (int i = 0; i < HTSize; i++) {
+        if (table[i] == nullptr) continue;
+        out << "  HT[" << i << "]";
+        for (hashNode* current = table[i]; current != nullptr; current = current->link)
+            out << " -> " << current->record.info.getNationalID()
+                << " (" << current->record.info.getFirstName() << ")";
         out << '\n';
     }
 }
 
-// ======================================================================
-// src/PatientQueue.cpp
-// ======================================================================
-// Owner: Fatma Metwally
-// Normal patients wait in a circular, bounded array (FIFO).
+// ===================== open addressing =====================
 
-void PatientQueue::initialize(std::size_t capacity) {
-    data_.assign(capacity, Patient{});
-    head_ = 0;
-    size_ = 0;
+probingHashTable::probingHashTable(int tableSize, probeType probeKind) {
+    HTSize = tableSize > 0 ? tableSize : 13;
+    probe = probeKind;
+    probes = 0;
+    table = new patientType[HTSize];
+    status = new slotStatus[HTSize];
+    for (int i = 0; i < HTSize; i++)
+        status[i] = EMPTY;
 }
 
-bool PatientQueue::enqueue(const Patient& patient) {
-    if (isFull()) return false;
-    std::size_t rear = (head_ + size_) % data_.size();
-    data_[rear] = patient;
-    size_++;
-    return true;
+probingHashTable::~probingHashTable() {
+    delete[] table;
+    delete[] status;
 }
 
-std::optional<Patient> PatientQueue::dequeue() {
-    if (isEmpty()) return std::nullopt;
-    Patient removed = data_[head_];
-    head_ = (head_ + 1) % data_.size();
-    size_--;
-    return removed;
+// Linear: t, t+1, t+2, ...   Quadratic: t, t+1, t+4, t+9, ...   (all mod HTSize)
+int probingHashTable::probeIndex(int t, int i) const {
+    if (probe == LINEAR_PROBING) return (t + i) % HTSize;
+    return (t + i * i) % HTSize;
 }
 
-std::optional<Patient> PatientQueue::front() const {
-    if (isEmpty()) return std::nullopt;
-    return data_[head_];
-}
-
-std::optional<Patient> PatientQueue::back() const {
-    if (isEmpty()) return std::nullopt;
-    return data_[(head_ + size_ - 1) % data_.size()];
-}
-
-bool PatientQueue::isEmpty() const { return size_ == 0; }
-
-// A destroyed (capacity 0) queue counts as full, so enqueue is rejected.
-bool PatientQueue::isFull() const { return size_ == data_.size(); }
-
-void PatientQueue::destroy() {
-    data_.clear();
-    data_.shrink_to_fit();
-    head_ = 0;
-    size_ = 0;
-}
-
-std::size_t PatientQueue::count() const { return size_; }
-
-int PatientQueue::estimateWaitingTime(int minutesPerPatient) const {
-    if (minutesPerPatient < 0) return 0;
-    return static_cast<int>(size_) * minutesPerPatient;
-}
-
-// ======================================================================
-// src/Validation.cpp
-// ======================================================================
-// Owner: Abdelrahman Ahmed Sayed (shared models / QA)
-// Rules: positive patient ID, non-empty name and gender, age 0..150,
-// National ID = exactly 14 digits (Egyptian format, leading zeros allowed).
-bool isValidPatient(const Patient& patient) {
-    if (patient.id <= 0) return false;
-    if (patient.name.empty() || patient.gender.empty()) return false;
-    if (patient.age < 0 || patient.age > 150) return false;
-
-    if (patient.nationalID.size() != 14) return false;
-    for (char c : patient.nationalID) {
-        if (!std::isdigit(static_cast<unsigned char>(c))) return false;
+// Follows the probe sequence. A DELETED slot does not stop the search,
+// otherwise keys placed after it would be "lost" (the reason for tombstones).
+int probingHashTable::findSlot(const std::string& nationalID) const {
+    int t = hashNationalID(nationalID, HTSize);
+    probes = 0;
+    for (int i = 0; i < HTSize; i++) {
+        int index = probeIndex(t, i);
+        probes++;
+        if (status[index] == EMPTY) return -1;
+        if (status[index] == OCCUPIED && table[index].getNationalID() == nationalID)
+            return index;
     }
+    return -1;
+}
+
+bool probingHashTable::insert(const patientType& patient) {
+    if (findSlot(patient.getNationalID()) != -1) return false;
+    int t = hashNationalID(patient.getNationalID(), HTSize);
+    probes = 0;
+    for (int i = 0; i < HTSize; i++) {
+        int index = probeIndex(t, i);
+        probes++;
+        if (status[index] != OCCUPIED) {        // empty or tombstone can be reused
+            table[index] = patient;
+            status[index] = OCCUPIED;
+            return true;
+        }
+    }
+    return false;                               // no free slot reached
+}
+
+bool probingHashTable::search(const std::string& nationalID, patientType& found) const {
+    int index = findSlot(nationalID);
+    if (index == -1) return false;
+    found = table[index];
     return true;
 }
 
-// ======================================================================
+bool probingHashTable::remove(const std::string& nationalID) {
+    int index = findSlot(nationalID);
+    if (index == -1) return false;
+    status[index] = DELETED;                    // lazy deletion
+    return true;
+}
+
+void probingHashTable::print(std::ostream& out) const {
+    for (int i = 0; i < HTSize; i++) {
+        out << "  [" << i << "] ";
+        if (status[i] == OCCUPIED) out << table[i].getNationalID();
+        else if (status[i] == DELETED) out << "<deleted>";
+        else out << "-";
+        out << '\n';
+    }
+}
+
+// ============================================================
+// src/HospitalMap.cpp
+// ============================================================
+// Owner: Ibrahim Ahmed Mohamed
+
+hospitalMap::hospitalMap(int maxDepartments) {
+    maxSize = maxDepartments > 0 ? maxDepartments : 20;
+    gSize = 0;
+    names = new std::string[maxSize];
+    graph = new nodeType<int>*[maxSize];
+    for (int i = 0; i < maxSize; i++)
+        graph[i] = nullptr;
+}
+
+hospitalMap::~hospitalMap() {
+    for (int v = 0; v < gSize; v++) {
+        while (graph[v] != nullptr) {
+            nodeType<int>* temp = graph[v];
+            graph[v] = graph[v]->link;
+            delete temp;
+        }
+    }
+    delete[] graph;
+    delete[] names;
+}
+
+int hospitalMap::addDepartment(const std::string& name) {
+    if (gSize == maxSize) return -1;
+    names[gSize] = name;
+    return gSize++;
+}
+
+int hospitalMap::findDepartment(const std::string& name) const {
+    for (int v = 0; v < gSize; v++)
+        if (names[v] == name) return v;
+    return -1;
+}
+
+// Adds w at the end of v's list, so neighbors are visited in the order they were added.
+static void addToList(nodeType<int>*& first, int w) {
+    nodeType<int>* newNode = new nodeType<int>;
+    newNode->info = w;
+    newNode->link = nullptr;
+    if (first == nullptr) {
+        first = newNode;
+        return;
+    }
+    nodeType<int>* current = first;
+    while (current->link != nullptr) current = current->link;
+    current->link = newNode;
+}
+
+bool hospitalMap::addCorridor(int from, int to) {
+    if (from < 0 || to < 0 || from >= gSize || to >= gSize || from == to) return false;
+    for (nodeType<int>* p = graph[from]; p != nullptr; p = p->link)
+        if (p->info == to) return false;       // corridor already exists
+    addToList(graph[from], to);
+    addToList(graph[to], from);                 // undirected: both directions
+    return true;
+}
+
+void hospitalMap::printGraph(std::ostream& out) const {
+    for (int v = 0; v < gSize; v++) {
+        out << "  " << std::left << std::setw(12) << names[v] << ":";
+        for (nodeType<int>* p = graph[v]; p != nullptr; p = p->link)
+            out << " " << names[p->info];
+        out << '\n';
+    }
+}
+
+void hospitalMap::printAdjacencyMatrix(std::ostream& out) const {
+    int** matrix = new int*[gSize];             // rows and columns chosen at run time
+    for (int r = 0; r < gSize; r++) {
+        matrix[r] = new int[gSize];
+        for (int c = 0; c < gSize; c++) matrix[r][c] = 0;
+        for (nodeType<int>* p = graph[r]; p != nullptr; p = p->link) matrix[r][p->info] = 1;
+    }
+    for (int r = 0; r < gSize; r++) {
+        out << "  ";
+        for (int c = 0; c < gSize; c++) out << matrix[r][c] << ' ';
+        out << '\n';
+        delete[] matrix[r];
+    }
+    delete[] matrix;
+}
+
+void hospitalMap::dft(int v, bool visited[], std::ostream& out) const {
+    visited[v] = true;
+    out << names[v] << ' ';
+    for (nodeType<int>* p = graph[v]; p != nullptr; p = p->link)
+        if (!visited[p->info]) dft(p->info, visited, out);
+}
+
+void hospitalMap::depthFirstTraversal(int start, std::ostream& out) const {
+    if (start < 0 || start >= gSize) return;
+    bool* visited = new bool[gSize]();
+    dft(start, visited, out);
+    delete[] visited;
+}
+
+void hospitalMap::breadthFirstTraversal(int start, std::ostream& out) const {
+    if (start < 0 || start >= gSize) return;
+    bool* visited = new bool[gSize]();
+    linkedQueueType<int> queue;
+    queue.enqueue(start);
+    visited[start] = true;
+    int u;
+    while (queue.dequeue(u)) {
+        out << names[u] << ' ';
+        for (nodeType<int>* p = graph[u]; p != nullptr; p = p->link) {
+            if (!visited[p->info]) {
+                visited[p->info] = true;
+                queue.enqueue(p->info);
+            }
+        }
+    }
+    delete[] visited;
+}
+
+// BFS reaches every department in the fewest corridors, so remembering who
+// discovered each vertex gives the shortest route. The stack prints it in order.
+int hospitalMap::shortestRoute(int from, int to, std::ostream& out) const {
+    if (from < 0 || to < 0 || from >= gSize || to >= gSize) return -1;
+    int* parent = new int[gSize];
+    for (int v = 0; v < gSize; v++) parent[v] = -1;
+    parent[from] = from;
+
+    linkedQueueType<int> queue;
+    queue.enqueue(from);
+    int u;
+    while (queue.dequeue(u) && u != to) {
+        for (nodeType<int>* p = graph[u]; p != nullptr; p = p->link) {
+            if (parent[p->info] == -1) {
+                parent[p->info] = u;
+                queue.enqueue(p->info);
+            }
+        }
+    }
+
+    int corridors = -1;
+    if (parent[to] != -1) {
+        linkedStackType<int> route;
+        for (int v = to; v != from; v = parent[v]) route.push(v);
+        route.push(from);
+        corridors = route.size() - 1;
+        while (!route.isEmptyStack()) {
+            out << names[route.top()] << (route.size() > 1 ? " -> " : "");
+            route.pop();
+        }
+    }
+    delete[] parent;
+    return corridors;
+}
+
+// ============================================================
+// src/HospitalSystem.cpp
+// ============================================================
+// Owner: Ibrahim Ahmed Mohamed
+
+hospitalSystem::hospitalSystem() : waitingLine(50), emergency(10), records(101), map(10) {
+    const char* departments[] = {"Reception", "Emergency", "Radiology", "Lab", "Surgery", "ICU", "Pharmacy"};
+    for (const char* name : departments)
+        map.addDepartment(name);
+    int corridors[][2] = {{0, 1}, {0, 3}, {0, 6}, {1, 2}, {1, 4}, {2, 3}, {4, 5}, {3, 6}};
+    for (auto& c : corridors)
+        map.addCorridor(c[0], c[1]);
+}
+
+bool hospitalSystem::registerPatient(const patientType& patient) {
+    if (!isValidPatient(patient)) return false;
+    if (findPatient(patient.getID()) != nullptr) return false;
+    if (!records.insertRecord(patient)) return false;           // National ID already used
+    patientsByID.insert(patient);
+    return true;
+}
+
+bool hospitalSystem::deletePatient(int patientID) {
+    patientType* patient = findPatient(patientID);
+    if (patient == nullptr) return false;
+    if (emergency.findItem(*patient) != -1) return false;        // still waiting in the ER
+    records.deleteRecord(patient->getNationalID());               // removes the history too
+    return patientsByID.deleteNode(patientType(patientID));
+}
+
+patientType* hospitalSystem::findPatient(int patientID) const {
+    return patientsByID.search(patientType(patientID));
+}
+
+patientRecord* hospitalSystem::findRecord(int patientID) {
+    patientType* patient = findPatient(patientID);
+    return patient == nullptr ? nullptr : records.searchRecord(patient->getNationalID());
+}
+
+bool hospitalSystem::joinWaitingLine(int patientID) {
+    patientType* patient = findPatient(patientID);
+    return patient != nullptr && waitingLine.enqueue(*patient);
+}
+
+bool hospitalSystem::joinEmergency(int patientID, severityType severity) {
+    patientType* patient = findPatient(patientID);
+    return patient != nullptr && emergency.insert(*patient, severity);
+}
+
+bool hospitalSystem::updateSeverity(int patientID, severityType severity) {
+    return emergency.updatePriority(patientType(patientID), severity);
+}
+
+bool hospitalSystem::callNextPatient(patientType& patient) {
+    if (emergency.removeHighest(patient)) return true;
+    return waitingLine.dequeue(patient);
+}
+
+bool hospitalSystem::recordVisit(const visitRecord& visit) {
+    if (!doctors.search(doctorType(visit.doctorID))) return false;
+    patientRecord* record = findRecord(visit.patientID);
+    if (record == nullptr) return false;
+    record->history.push(visit);
+    return true;
+}
+
+void hospitalSystem::loadSampleData() {
+    addDoctor(doctorType(3, "Karim", "Fathy", "Cardiology"));
+    addDoctor(doctorType(1, "Hala", "Nabil", "Pediatrics"));
+    addDoctor(doctorType(2, "Tarek", "Saad", "Orthopedics"));
+    registerPatient(patientType(50, "29801011234567", "Ahmed", "Ali", 30, 'M'));
+    registerPatient(patientType(30, "29902021234567", "Mona", "Hassan", 25, 'F'));
+    registerPatient(patientType(70, "30003031234567", "Omar", "Khaled", 40, 'M'));
+    registerPatient(patientType(20, "30104041234567", "Sara", "Mahmoud", 19, 'F'));
+}
+
+// ---------------- interactive menu ----------------
+
+static int readInt(const char* prompt) {
+    int value;
+    std::cout << prompt;
+    while (!(std::cin >> value)) {
+        if (std::cin.eof()) return 0;
+        std::cin.clear();
+        std::cin.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
+        std::cout << "Please enter a number: ";
+    }
+    return value;
+}
+
+static std::string readWord(const char* prompt) {
+    std::string word;
+    std::cout << prompt;
+    std::cin >> word;
+    return word;
+}
+
+static std::string readLine(const char* prompt) {
+    std::string line;
+    std::cout << prompt;
+    std::cin >> std::ws;
+    std::getline(std::cin, line);
+    return line;
+}
+
+void hospitalSystem::run() {
+    while (true) {
+        std::cout << "\n===== HOSPITAL MANAGEMENT SYSTEM =====\n"
+                  << " 1. Register patient          9. Waiting line status\n"
+                  << " 2. Find patient by ID       10. Add doctor\n"
+                  << " 3. Find by National ID      11. Remove doctor\n"
+                  << " 4. Delete patient           12. List doctors\n"
+                  << " 5. Join waiting line        13. Record visit\n"
+                  << " 6. Emergency arrival        14. Medical history\n"
+                  << " 7. Update severity          15. All patients (by ID)\n"
+                  << " 8. Call next patient        16. Route between departments\n"
+                  << " 0. Exit\n";
+        int choice = readInt("Choice: ");
+        if (choice == 0 || std::cin.eof()) return;
+
+        patientType patient;
+        switch (choice) {
+        case 1: {
+            int id = readInt("Patient ID: ");
+            std::string nid = readWord("National ID (14 digits): ");
+            std::string first = readWord("First name: ");
+            std::string last = readWord("Last name: ");
+            int age = readInt("Age: ");
+            char gender = readWord("Gender (M/F): ")[0];
+            bool ok = registerPatient(patientType(id, nid, first, last, age, gender));
+            std::cout << (ok ? "Registered.\n" : "Rejected: check the data or duplicate IDs.\n");
+            break;
+        }
+        case 2: {
+            patientType* p = findPatient(readInt("Patient ID: "));
+            if (p) std::cout << *p << '\n'; else std::cout << "Not found.\n";
+            break;
+        }
+        case 3: {
+            patientRecord* r = records.searchRecord(readWord("National ID: "));
+            if (r) std::cout << r->info << '\n'; else std::cout << "Not found.\n";
+            break;
+        }
+        case 4:
+            std::cout << (deletePatient(readInt("Patient ID: ")) ? "Deleted.\n"
+                                                                 : "Not deleted (missing or in the ER).\n");
+            break;
+        case 5:
+            std::cout << (joinWaitingLine(readInt("Patient ID: ")) ? "Added to the line.\n" : "Not added.\n");
+            break;
+        case 6: {
+            int id = readInt("Patient ID: ");
+            severityType s = readInt("Severity (1 Normal, 2 Critical): ") == 2 ? CRITICAL : NORMAL;
+            std::cout << (joinEmergency(id, s) ? "Added to the emergency queue.\n" : "Not added.\n");
+            break;
+        }
+        case 7: {
+            int id = readInt("Patient ID: ");
+            severityType s = readInt("New severity (1 Normal, 2 Critical): ") == 2 ? CRITICAL : NORMAL;
+            std::cout << (updateSeverity(id, s) ? "Updated.\n" : "Not in the emergency queue.\n");
+            break;
+        }
+        case 8:
+            if (callNextPatient(patient)) std::cout << "Now serving: " << patient << '\n';
+            else std::cout << "Nobody is waiting.\n";
+            break;
+        case 9:
+            std::cout << "Waiting: " << waitingLine.size() << " | Emergency: " << emergency.size() << '\n';
+            if (!waitingLine.isEmptyQueue())
+                std::cout << "Front: " << waitingLine.front() << "\nBack:  " << waitingLine.back()
+                          << "\nEstimated wait (15 min, 2 doctors): "
+                          << waitingLine.estimateWaitingTime(15, 2) << " min\n";
+            break;
+        case 10: {
+            int id = readInt("Doctor ID: ");
+            std::string first = readWord("First name: ");
+            std::string last = readWord("Last name: ");
+            std::string spec = readWord("Specialization: ");
+            std::cout << (addDoctor(doctorType(id, first, last, spec)) ? "Added.\n" : "Duplicate ID.\n");
+            break;
+        }
+        case 11:
+            std::cout << (removeDoctor(readInt("Doctor ID: ")) ? "Removed.\n" : "Not found.\n");
+            break;
+        case 12:
+            std::cout << "Forward:\n";
+            doctors.print(std::cout, "\n");
+            std::cout << "Backward:\n";
+            doctors.reversePrint(std::cout, "\n");
+            break;
+        case 13: {
+            visitRecord v;
+            v.patientID = readInt("Patient ID: ");
+            v.doctorID = readInt("Doctor ID: ");
+            v.date = readWord("Date (YYYY-MM-DD): ");
+            v.diagnosis = readLine("Diagnosis: ");
+            v.treatment = readLine("Treatment: ");
+            std::cout << (recordVisit(v) ? "Visit saved.\n" : "Unknown patient or doctor.\n");
+            break;
+        }
+        case 14: {
+            patientRecord* r = findRecord(readInt("Patient ID: "));
+            if (r == nullptr) { std::cout << "Not found.\n"; break; }
+            printStack(r->history, std::cout);
+            if (!r->history.isEmptyStack() && readInt("Remove latest visit? (1 yes / 0 no): ") == 1)
+                r->history.pop();
+            break;
+        }
+        case 15:
+            patientsByID.inorderTraversal(std::cout, "\n");
+            break;
+        case 16: {
+            std::cout << "Departments: Reception Emergency Radiology Lab Surgery ICU Pharmacy\n";
+            int from = map.findDepartment(readWord("From: "));
+            int to = map.findDepartment(readWord("To: "));
+            int steps = map.shortestRoute(from, to, std::cout);
+            if (steps < 0) std::cout << "No route (check the names)";
+            std::cout << '\n';
+            break;
+        }
+        default:
+            std::cout << "Unknown choice.\n";
+        }
+    }
+}
+
+// ============================================================
 // tests/SystemTests.cpp
-// ======================================================================
-// Owner: Abdelrahman Ahmed Sayed (shared models / QA)
-// Validation + integration tests, and the final summary of every section.
+// ============================================================
+// Owner: Abdelrahman Ahmed Sayed
 
-namespace {
-
-struct SectionResult {
-    std::string section;
-    int passed;
-    int failed;
-};
-
-std::vector<SectionResult> results;
-
-int passed = 0, failed = 0;
+static int passed = 0, failed = 0;
 
 void check(bool condition, const std::string& message) {
-    if (condition) { std::cout << "  [PASS] " << message << "\n"; passed++; }
-    else           { std::cout << "  [FAIL] " << message << "\n"; failed++; }
+    std::cout << (condition ? "  [PASS] " : "  [FAIL] ") << message << '\n';
+    if (condition) passed++;
+    else failed++;
 }
 
-Patient makePatient(int id, const std::string& nationalID, const std::string& name) {
-    Patient p;
-    p.id = id;
-    p.nationalID = nationalID;
-    p.name = name;
-    p.age = 30;
-    p.gender = "M";
-    return p;
+void section(const std::string& title) {
+    std::cout << "\n==================================================\n"
+              << "  " << title
+              << "\n==================================================\n";
 }
 
-} // namespace
+void testModels() {
+    section("Models - inheritance and overriding");
+    patientType p(50, "29801011234567", "Ahmed", "Ali", 30, 'M');
+    doctorType d(3, "Karim", "Fathy", "Cardiology");
+    personType* people[] = {&p, &d};            // base pointers, derived objects
+    for (personType* person : people)
+        std::cout << "  " << *person << '\n';   // print() is virtual: right version runs
 
-void recordResult(const std::string& section, int sectionPassed, int sectionFailed) {
-    results.push_back({section, sectionPassed, sectionFailed});
+    std::ostringstream out;
+    out << p;
+    check(out.str() == "#50 Ahmed Ali (NID 29801011234567, 30, M)", "patient print() adds to personType::print()");
+    check(p.getName() == "Ahmed Ali", "patientType inherits getName() from personType");
+    check(patientType(1) < patientType(2) && patientType(7) == patientType(7), "operators compare patients by ID");
+    check(isValidPatient(p), "valid patient accepted");
+    check(!isValidPatient(patientType(1, "123", "X", "Y", 20)), "National ID must be 14 digits");
+    check(!isValidPatient(patientType(1, "29801011234567", "X", "Y", 200)), "unrealistic age rejected");
 }
 
-void testIntegration() {
-    passed = 0;
-    failed = 0;
-    std::cout << "\n--- Validation & Integration Tests ---\n";
+void testSearching() {
+    section("Searching - sequential vs binary (comparisons)");
+    const int n = 1024;
+    int* ids = new int[n];                      // sorted patient IDs 1..1024
+    for (int i = 0; i < n; i++) ids[i] = i + 1;
 
-    // Validation rules
-    check(isValidPatient(makePatient(1, "29901010101234", "Ali")), "valid patient is accepted");
-    check(!isValidPatient(makePatient(0, "29901010101234", "Ali")), "patient ID 0 is rejected");
-    check(!isValidPatient(makePatient(1, "2990101010123", "Ali")), "13-digit National ID is rejected");
-    check(!isValidPatient(makePatient(1, "2990101010123A", "Ali")), "non-digit National ID is rejected");
-    check(!isValidPatient(makePatient(1, "29901010101234", "")), "empty name is rejected");
-    check(isValidPatient(makePatient(1, "00101010101234", "Ali")), "leading zeros are allowed");
+    int seqComp, binComp;
+    int a = seqSearch(ids, n, 1024, seqComp);
+    int b = binarySearch(ids, n, 1024, binComp);
+    std::cout << "  search for the last ID in " << n << " sorted IDs:\n"
+              << "    sequential: " << seqComp << " comparisons\n"
+              << "    binary    : " << binComp << " comparisons (bound 2*log2(n)+2 = 22)\n";
+    check(a == 1023 && b == 1023, "both find the item at index 1023");
+    check(seqComp == n, "sequential search worst case = n comparisons");
+    check(binComp <= 22, "binary search stays within 2*log2(n)+2");
 
-    // Registration keeps the BST (by ID) and the hash table (by National ID) in sync.
-    HospitalSystem hs;
-    check(hs.registerPatient(makePatient(10, "29901010101234", "Ali")), "register patient 10");
-    check(hs.registerPatient(makePatient(20, "29901010105678", "Sara")), "register patient 20");
-    check(!hs.registerPatient(makePatient(10, "29901010109999", "Copy")), "duplicate patient ID is rejected");
-    check(!hs.registerPatient(makePatient(30, "29901010101234", "Copy")), "duplicate National ID is rejected");
-    check(!hs.registerPatient(makePatient(40, "123", "Bad")), "invalid patient is rejected");
-
-    check(hs.deletePatient(10), "delete patient 10");
-    check(!hs.deletePatient(10), "deleting the same patient twice is rejected");
-    check(!hs.deletePatient(999), "deleting a missing patient is rejected");
-    check(hs.registerPatient(makePatient(10, "29901010101234", "Ali")),
-          "after delete, the same ID and National ID can register again (both indexes cleaned)");
-    check(!hs.registerPatient(makePatient(50, "29901010105678", "Copy")),
-          "National ID of patient 20 is still indexed");
-
-    std::cout << "Integration result: " << passed << " passed, " << failed << " failed.\n";
-    recordResult("Integration", passed, failed);
+    seqSearch(ids, n, 1, seqComp);
+    check(seqComp == 1, "sequential search best case = 1 comparison");
+    check(binarySearch(ids, n, 5000, binComp) == -1, "binary search reports a missing ID");
+    delete[] ids;
 }
 
-int runSystemTests() {
-    results.clear();
+int runAllTests() {
+    passed = failed = 0;
+    testModels();
     testQueue();
     testEmergency();
     testDoctorList();
     testStack();
     testBST();
     testHashTable();
+    testSearching();
+    testHospitalMap();
     testIntegration();
-
-    int totalPassed = 0, totalFailed = 0;
-    std::cout << "\n========== TEST SUMMARY ==========\n";
-    for (const auto& r : results) {
-        std::cout << "  " << r.section << ": " << r.passed << " passed, " << r.failed << " failed\n";
-        totalPassed += r.passed;
-        totalFailed += r.failed;
-    }
-    std::cout << "  TOTAL: " << totalPassed << " passed, " << totalFailed << " failed\n";
-    std::cout << "==================================\n";
-    return totalFailed;
+    std::cout << "\n==================================================\n"
+              << "  TOTAL: " << passed << " passed, " << failed << " failed\n"
+              << "==================================================\n";
+    return failed;
 }
 
-// ======================================================================
-// tests/TestBST.cpp
-// ======================================================================
-namespace T_TestBST {
-// Owner: Ahmed Abo Amer El-sagher (tests for insert/search by Fatma tamer sobhy and delete/inorder)
-
-namespace {
-
-
-int passed = 0, failed = 0;
-
-void check(bool condition, const std::string& message) {
-    if (condition) { std::cout << "  [PASS] " << message << "\n"; passed++; }
-    else { std::cout << "  [FAIL] " << message << "\n"; failed++; }
-}
-
-Patient makePatient(int id) {
-    Patient p;
-    p.id = id;
-    p.nationalID = "2990101" + std::to_string(1000000 + id);
-    p.name = "Patient" + std::to_string(id);
-    p.age = 30;
-    p.gender = "M";
-    return p;
-}
-
-std::vector<int> idsOf(const PatientBST& tree) {
-    std::vector<int> ids;
-    for (const Patient& p : tree.inorder())
-        ids.push_back(p.id);
-    return ids;
-}
-
-void fillTree(PatientBST& tree) {
-    int keys[] = { 50, 30, 70, 20, 40, 60, 80, 65 };
-    for (int k : keys)
-        tree.insert(makePatient(k));
-}
-
-} // namespace
-
-void testBST() {
-    passed = 0;
-    failed = 0;
-    std::cout << "\n--- PatientBST Tests ---\n";
-    {
-        PatientBST t;
-        check(t.inorder().empty(), "empty tree: inorder is empty");
-        check(!t.search(50).has_value(), "empty tree: search finds nothing");
-        check(!t.deletePatient(50), "empty tree: delete returns false");
-    }
-    {
-        PatientBST t;
-        fillTree(t);
-        check(idsOf(t) == std::vector<int>({ 20, 30, 40, 50, 60, 65, 70, 80 }), "insert: inorder is ascending");
-        check(!t.insert(makePatient(50)), "duplicate ID (root) is rejected");
-        check(!t.insert(makePatient(65)), "duplicate ID (leaf) is rejected");
-        check(idsOf(t).size() == 8, "duplicate ID: tree is unchanged");
-        check(t.search(40).has_value() && t.search(40)->name == "Patient40", "search: existing ID is found with its data");
-        check(!t.search(99).has_value(), "search: missing ID is not found");
-    }
-    {
-        PatientBST t;
-        fillTree(t);
-        check(!t.deletePatient(99), "delete missing ID returns false");
-        check(idsOf(t) == std::vector<int>({ 20, 30, 40, 50, 60, 65, 70, 80 }), "delete missing ID: tree is unchanged");
-    }
-    {
-        PatientBST t;
-        fillTree(t);
-        check(t.deletePatient(20), "delete leaf: returns true");
-        check(idsOf(t) == std::vector<int>({ 30, 40, 50, 60, 65, 70, 80 }), "delete leaf: inorder is correct");
-        check(!t.search(20).has_value(), "delete leaf: ID is no longer found");
-    }
-    {
-        PatientBST t;
-        fillTree(t);
-        check(t.deletePatient(60), "delete node with a right child only: returns true");
-        check(idsOf(t) == std::vector<int>({ 20, 30, 40, 50, 65, 70, 80 }), "delete node with a right child only: inorder is correct");
-        check(t.search(65).has_value(), "delete node with a right child only: its child is still found");
-    }
-    {
-        PatientBST t;
-        t.insert(makePatient(10));
-        t.insert(makePatient(5));
-        t.insert(makePatient(3));
-        check(t.deletePatient(5), "delete node with a left child only: returns true");
-        check(idsOf(t) == std::vector<int>({ 3, 10 }), "delete node with a left child only: inorder is correct");
-    }
-    {
-        PatientBST t;
-        fillTree(t);
-        check(t.deletePatient(70), "delete node with two children (70): returns true");
-        check(idsOf(t) == std::vector<int>({ 20, 30, 40, 50, 60, 65, 80 }), "delete node with two children (70): inorder is correct");
-        check(t.deletePatient(30), "delete node with two children (30): returns true");
-        check(idsOf(t) == std::vector<int>({ 20, 40, 50, 60, 65, 80 }), "delete node with two children (30): inorder is correct");
-    }
-    {
-        PatientBST t;
-        fillTree(t);
-        check(t.deletePatient(50), "delete root: returns true");
-        check(idsOf(t) == std::vector<int>({ 20, 30, 40, 60, 65, 70, 80 }), "delete root: inorder is correct");
-        check(!t.search(50).has_value(), "delete root: ID is no longer found");
-        check(!t.deletePatient(50), "delete the same ID twice: second call returns false");
-    }
-    {
-        PatientBST t;
-        fillTree(t);
-        int order[] = { 50, 20, 80, 30, 70, 65, 40, 60 };
-        for (int id : order)
-            t.deletePatient(id);
-        check(t.inorder().empty(), "delete all: tree is empty");
-        check(t.insert(makePatient(10)), "reuse after empty: insert works");
-        check(idsOf(t) == std::vector<int>({ 10 }), "reuse after empty: tree is correct");
-    }
-    std::cout << "PatientBST result: " << passed << " passed, " << failed << " failed.\n";
-    recordResult("BST", passed, failed);
-}
-} // namespace T_TestBST
-void testBST() { T_TestBST::testBST(); }
-
-// ======================================================================
-// tests/TestDoctorList.cpp
-// ======================================================================
-namespace T_TestDoctorList {
-// Owner: Abdelrahman Roshdy Abdelsattar
-
-namespace {
-
-int passed = 0, failed = 0;
-
-void check(bool condition, const std::string& message) {
-    if (condition) { std::cout << "  [PASS] " << message << "\n"; passed++; }
-    else           { std::cout << "  [FAIL] " << message << "\n"; failed++; }
-}
-
-Doctor makeDoctor(int id, const std::string& name, const std::string& specialization) {
-    Doctor d;
-    d.id = id;
-    d.name = name;
-    d.specialization = specialization;
-    return d;
-}
-
-bool idsAre(const std::vector<Doctor>& v, const std::vector<int>& expected) {
-    if (v.size() != expected.size()) return false;
-    for (std::size_t i = 0; i < v.size(); i++)
-        if (v[i].id != expected[i]) return false;
-    return true;
-}
-
-void fillList(DoctorList& list) {
-    list.insertDoctor(makeDoctor(1, "Dr. Ahmed", "Cardiology"));
-    list.insertDoctor(makeDoctor(2, "Dr. Sara", "Neurology"));
-    list.insertDoctor(makeDoctor(3, "Dr. Omar", "Pediatrics"));
-    list.insertDoctor(makeDoctor(4, "Dr. Laila", "Surgery"));
-    list.insertDoctor(makeDoctor(5, "Dr. Hany", "Orthopedics"));
-}
-
-} // namespace
-
-void testDoctorList() {
-    passed = 0;
-    failed = 0;
-    std::cout << "\n--- DoctorList Tests ---\n";
-
-    {
-        DoctorList l;
-        check(l.traverseForward().empty(), "empty list: forward is empty");
-        check(l.traverseBackward().empty(), "empty list: backward is empty");
-        check(!l.deleteDoctor(1), "empty list: delete returns false");
-    }
-    {
-        DoctorList l;
-        fillList(l);
-        check(idsAre(l.traverseForward(), {1, 2, 3, 4, 5}), "insert: forward order is 1..5");
-        check(idsAre(l.traverseBackward(), {5, 4, 3, 2, 1}), "insert: backward order is 5..1");
-        check(l.traverseForward()[1].name == "Dr. Sara", "insert: doctor data stored correctly");
-    }
-    {
-        DoctorList l;
-        fillList(l);
-        check(!l.insertDoctor(makeDoctor(3, "Dr. Copy", "X")), "duplicate ID is rejected");
-        check(idsAre(l.traverseForward(), {1, 2, 3, 4, 5}), "duplicate ID: list is unchanged");
-    }
-    {
-        DoctorList l;
-        fillList(l);
-        check(l.deleteDoctor(1), "delete head: returns true");
-        check(idsAre(l.traverseForward(), {2, 3, 4, 5}), "delete head: forward is correct");
-        check(idsAre(l.traverseBackward(), {5, 4, 3, 2}), "delete head: backward is correct");
-    }
-    {
-        DoctorList l;
-        fillList(l);
-        check(l.deleteDoctor(5), "delete tail: returns true");
-        check(idsAre(l.traverseForward(), {1, 2, 3, 4}), "delete tail: forward is correct");
-        check(idsAre(l.traverseBackward(), {4, 3, 2, 1}), "delete tail: backward is correct");
-    }
-    {
-        DoctorList l;
-        fillList(l);
-        check(l.deleteDoctor(3), "delete middle: returns true");
-        check(idsAre(l.traverseForward(), {1, 2, 4, 5}), "delete middle: forward is correct");
-        check(idsAre(l.traverseBackward(), {5, 4, 2, 1}), "delete middle: backward is correct");
-    }
-    {
-        DoctorList l;
-        fillList(l);
-        check(!l.deleteDoctor(99), "delete missing ID returns false");
-        check(idsAre(l.traverseForward(), {1, 2, 3, 4, 5}), "delete missing ID: list is unchanged");
-    }
-    {
-        DoctorList l;
-        l.insertDoctor(makeDoctor(7, "Dr. Solo", "ER"));
-        check(l.deleteDoctor(7), "single element: delete works");
-        check(l.traverseForward().empty() && l.traverseBackward().empty(), "single element: list is empty after delete");
-        check(l.insertDoctor(makeDoctor(8, "Dr. New", "ER")), "reuse after empty: insert works");
-        check(idsAre(l.traverseForward(), {8}) && idsAre(l.traverseBackward(), {8}), "reuse after empty: head and tail are correct");
-    }
-    {
-        DoctorList l;
-        fillList(l);
-        l.initialize();
-        check(l.traverseForward().empty() && l.traverseBackward().empty(), "initialize: list is cleared");
-        check(l.insertDoctor(makeDoctor(1, "Dr. Ahmed", "Cardiology")), "initialize: list works after it");
-    }
-    {
-        DoctorList l;
-        fillList(l);
-        for (int id = 1; id <= 5; id++)
-            l.deleteDoctor(id);
-        check(l.traverseForward().empty() && l.traverseBackward().empty(), "delete all: list is empty");
-    }
-
-    std::cout << "DoctorList result: " << passed << " passed, " << failed << " failed.\n";
-    recordResult("DoctorList", passed, failed);
-}
-} // namespace T_TestDoctorList
-void testDoctorList() { T_TestDoctorList::testDoctorList(); }
-
-// ======================================================================
-// tests/TestEmergency.cpp
-// ======================================================================
-namespace T_TestEmergency {
-// Owners: Abdulaziz Abdulrahman Hassan (heap tests)
-//         Abdulrahman mohamed ali     (severity-update tests)
-
-namespace {
-
-int passed = 0, failed = 0;
-
-void check(bool condition, const std::string& message) {
-    if (condition) { std::cout << "  [PASS] " << message << "\n"; passed++; }
-    else           { std::cout << "  [FAIL] " << message << "\n"; failed++; }
-}
-
-Patient makePatient(int id, const std::string& name) {
-    Patient p;
-    p.id = id;
-    p.nationalID = "2990000000" + std::to_string(id);
-    p.name = name;
-    p.age = 20 + id;
-    p.gender = "F";
-    return p;
-}
-
-} // namespace
-
-void testEmergency() {
-    passed = 0;
-    failed = 0;
-    std::cout << "\n--- Emergency Queue Tests ---\n";
-    EmergencyQueue e;
-
-    //==================== (Abdulaziz Abdulrahman Hassan) ====================
-    check(e.isEmpty(), "new emergency queue is empty");
-    check(!e.peek().has_value(), "peek on empty queue returns nothing");
-    check(!e.removeHighestPriority().has_value(), "remove on empty queue returns nothing");
-
-    check(e.insert(makePatient(1, "Mona"), Severity::Normal), "insert normal patient 1");
-    check(e.insert(makePatient(2, "Sara"), Severity::Critical), "insert critical patient 2");
-    check(e.insert(makePatient(3, "Omar"), Severity::Normal), "insert normal patient 3");
-    check(e.insert(makePatient(4, "Ali"), Severity::Critical), "insert critical patient 4");
-    check(!e.insert(makePatient(1, "Mona"), Severity::Critical), "duplicate ID is rejected");
-    check(e.count() == 4, "count is 4");
-
-    check(e.peek()->id == 2, "peek gives first critical patient (2)");
-    check(e.count() == 4, "peek does not remove the patient");
-    check(e.removeHighestPriority()->id == 2, "critical patient 2 is served first");
-
-    check(e.insert(makePatient(5, "Hana"), Severity::Critical), "late critical patient 5 arrives");
-    check(e.removeHighestPriority()->id == 4, "critical patient 4 is served next");
-    check(e.removeHighestPriority()->id == 5, "late critical patient 5 passes normal patients");
-    check(e.removeHighestPriority()->id == 1, "normal patient 1 is served in arrival order");
-    check(e.removeHighestPriority()->id == 3, "normal patient 3 is served last");
-    check(e.isEmpty(), "emergency queue is empty after removing everyone");
-
-    //==================== (Abdulrahman mohamed ali) ====================
-    e.insert(makePatient(10, "Ali"), Severity::Normal);
-    e.insert(makePatient(11, "Sara"), Severity::Normal);
-    e.insert(makePatient(12, "Omar"), Severity::Normal);
-    e.insert(makePatient(13, "Mona"), Severity::Critical);
-
-    check(e.findPatient(10) != -1, "findPatient finds an existing ID");
-    check(e.findPatient(99) == -1, "findPatient returns -1 for a missing ID");
-    check(!e.updateSeverity(99, Severity::Critical), "updateSeverity on missing ID is rejected");
-    check(e.peek()->id == 13, "critical patient 13 is at the top before updates");
-    check(e.updateSeverity(12, Severity::Critical), "raise patient 12 to critical");
-    check(e.peek()->id == 12, "raised patient 12 (arrived earlier) is now at the top");
-    check(e.updateSeverity(12, Severity::Normal), "lower patient 12 back to normal");
-    check(e.peek()->id == 13, "after lowering, critical patient 13 is at the top again");
-    check(e.updateSeverity(13, Severity::Normal), "lower patient 13 to normal");
-    check(e.peek()->id == 10, "all normal: earliest patient 10 is at the top");
-    check(e.updateSeverity(11, Severity::Normal), "same severity update is accepted");
-    check(e.count() == 4, "count is unchanged after updates");
-    check(e.removeHighestPriority()->id == 10, "patient 10 is served");
-    check(e.removeHighestPriority()->id == 11, "patient 11 is served");
-    check(e.removeHighestPriority()->id == 12, "patient 12 is served");
-    check(e.removeHighestPriority()->id == 13, "patient 13 is served last");
-    check(e.isEmpty(), "emergency queue is empty after severity tests");
-
-    std::cout << "Emergency result: " << passed << " passed, " << failed << " failed.\n";
-    recordResult("Emergency", passed, failed);
-}
-} // namespace T_TestEmergency
-void testEmergency() { T_TestEmergency::testEmergency(); }
-
-// ======================================================================
-// tests/TestHashTable.cpp
-// ======================================================================
-namespace T_TestHashTable {
-// Owner: Ahmed Hazem Mohamed
-
-namespace {
-
-int passed = 0;
-int failed = 0;
-
-void check(const std::string& name, bool ok) {
-    if (ok) { std::cout << "  [PASS] " << name << "\n"; passed++; }
-    else    { std::cout << "  [FAIL] " << name << "\n"; failed++; }
-}
-
-Patient makePatient(int id, const std::string& nid, const std::string& name, int age,
-                    const std::string& gender) {
-    Patient p;
-    p.id = id;
-    p.nationalID = nid;
-    p.name = name;
-    p.age = age;
-    p.gender = gender;
-    return p;
-}
-
-} // namespace
-
-void testHashTable() {
-    passed = 0;
-    failed = 0;
-    std::cout << "\n--- Hash Table Tests ---\n";
-
-    PatientHashTable t;
-
-    check("insert first patient", t.insertRecord(makePatient(1, "29901010101234", "Ali Hassan", 25, "Male")));
-    check("count is 1", t.count() == 1);
-
-    auto found = t.searchRecord("29901010101234");
-    check("search finds Ali", found.has_value() && found->name == "Ali Hassan");
-    check("search for id that is not there", !t.searchRecord("99999999999999").has_value());
-
-    check("duplicate national id rejected", !t.insertRecord(makePatient(2, "29901010101234", "Other", 30, "Male")));
-    check("count still 1", t.count() == 1);
-    check("old record not changed", t.searchRecord("29901010101234")->name == "Ali Hassan");
-
-    check("empty national id rejected", !t.insertRecord(makePatient(3, "", "No ID", 20, "Male")));
-
-    t.insertRecord(makePatient(4, "00123456789012", "Mona", 22, "Female"));
-    check("leading zero kept", t.searchRecord("00123456789012").has_value());
-    check("without the zeros it is a different id", !t.searchRecord("123456789012").has_value());
-
-    check("delete Ali", t.deleteRecord("29901010101234"));
-    check("Ali not found after delete", !t.searchRecord("29901010101234").has_value());
-    check("delete same id again fails", !t.deleteRecord("29901010101234"));
-    check("delete id that never existed", !t.deleteRecord("55555555555555"));
-    check("count is 1 after delete", t.count() == 1);
-
-    check("insert Ali again after delete", t.insertRecord(makePatient(1, "29901010101234", "Ali Hassan", 25, "Male")));
-
-    PatientHashTable empty;
-    check("search in empty table", !empty.searchRecord("11111111111111").has_value());
-    check("delete in empty table", !empty.deleteRecord("11111111111111"));
-    check("empty table isEmpty", empty.isEmpty());
-
-    PatientHashTable small(1);
-    small.insertRecord(makePatient(1, "30000000000001", "A", 20, "Male"));
-    small.insertRecord(makePatient(2, "30000000000002", "B", 21, "Female"));
-    small.insertRecord(makePatient(3, "30000000000003", "C", 22, "Male"));
-
-    check("3 patients in same bucket", small.count() == 3);
-    check("collision find A", small.searchRecord("30000000000001")->name == "A");
-    check("collision find B", small.searchRecord("30000000000002")->name == "B");
-    check("collision find C", small.searchRecord("30000000000003")->name == "C");
-
-    check("delete middle of chain", small.deleteRecord("30000000000002"));
-    check("B is gone", !small.searchRecord("30000000000002").has_value());
-    check("A and C still there", small.searchRecord("30000000000001").has_value() &&
-                                 small.searchRecord("30000000000003").has_value());
-    check("delete first of chain", small.deleteRecord("30000000000003"));
-    check("delete last one left", small.deleteRecord("30000000000001"));
-    check("table empty again", small.isEmpty());
-
-    PatientHashTable many(11);
-    bool allInserted = true;
-    for (int i = 0; i < 200; i++) {
-        std::string nid = std::to_string(10000000000000LL + i);
-        if (!many.insertRecord(makePatient(i, nid, "Patient" + std::to_string(i), 20, "Male")))
-            allInserted = false;
-    }
-    check("200 inserts work", allInserted && many.count() == 200);
-
-    bool allFound = true;
-    for (int i = 0; i < 200; i++) {
-        std::string nid = std::to_string(10000000000000LL + i);
-        auto p = many.searchRecord(nid);
-        if (!p || p->id != i)
-            allFound = false;
-    }
-    check("all 200 found", allFound);
-
-    many.clear();
-    check("clear works", many.isEmpty() && !many.searchRecord("10000000000000").has_value());
-
-    std::cout << "HashTable result: " << passed << " passed, " << failed << " failed.\n";
-    recordResult("HashTable", passed, failed);
-}
-} // namespace T_TestHashTable
-void testHashTable() { T_TestHashTable::testHashTable(); }
-
-// ======================================================================
+// ============================================================
 // tests/TestQueue.cpp
-// ======================================================================
-namespace T_TestQueue {
+// ============================================================
 // Owner: Fatma Metwally
-// Tests: FIFO, empty, full, wrap-around, front/back, count, waiting estimate, destroy/reinitialize.
-
-namespace {
-
-int passed = 0, failed = 0;
-
-void check(bool condition, const std::string& message) {
-    if (condition) { std::cout << "  [PASS] " << message << "\n"; passed++; }
-    else           { std::cout << "  [FAIL] " << message << "\n"; failed++; }
-}
-
-Patient makePatient(int id, const std::string& name) {
-    Patient p;
-    p.id = id;
-    p.nationalID = "2990000000" + std::to_string(id);
-    p.name = name;
-    p.age = 20 + id;
-    p.gender = "F";
-    return p;
-}
-
-} // namespace
 
 void testQueue() {
-    passed = 0;
-    failed = 0;
-    std::cout << "\n--- Queue Tests ---\n";
-    PatientQueue q;
-    q.initialize(3);
+    section("A. Patients - Queue (FIFO)");
+    queueType<patientType> line(3);
+    check(line.isEmptyQueue() && !line.isFullQueue(), "new queue is empty, not full");
 
-    check(q.isEmpty(), "new queue is empty");
-    check(!q.isFull(), "new queue is not full");
-    check(q.count() == 0, "count is 0 at start");
-    check(!q.dequeue().has_value(), "dequeue on empty queue returns nothing");
-    check(!q.front().has_value(), "front on empty queue returns nothing");
-    check(!q.back().has_value(), "back on empty queue returns nothing");
-    check(q.enqueue(makePatient(1, "Ali")), "enqueue patient 1");
-    check(q.enqueue(makePatient(2, "Sara")), "enqueue patient 2");
-    check(q.enqueue(makePatient(3, "Omar")), "enqueue patient 3");
-    check(q.count() == 3, "count is 3 after three enqueues");
-    check(q.front()->id == 1, "front is the first patient (1)");
-    check(q.back()->id == 3, "back is the last patient (3)");
+    line.enqueue(patientType(50, "29801011234567", "Ahmed", "Ali", 30, 'M'));
+    line.enqueue(patientType(30, "29902021234567", "Mona", "Hassan", 25, 'F'));
+    line.enqueue(patientType(70, "30003031234567", "Omar", "Khaled", 40, 'M'));
+    std::cout << "  front: " << line.front() << "\n  back : " << line.back() << '\n';
+    check(line.front().getID() == 50 && line.back().getID() == 70, "front is first in, back is last in");
+    check(line.isFullQueue() && !line.enqueue(patientType(99)), "full queue rejects a 4th patient");
+    check(line.size() == 3, "count = 3 waiting patients");
 
-    check(q.isFull(), "queue is full");
-    check(!q.enqueue(makePatient(4, "Mona")), "enqueue on full queue is rejected");
-    check(q.count() == 3, "count is still 3 after rejected enqueue");
+    std::cout << "  estimated wait, 15 min per visit, 1 doctor : " << line.estimateWaitingTime(15) << " min\n"
+              << "  estimated wait, 15 min per visit, 2 doctors: " << line.estimateWaitingTime(15, 2) << " min\n";
+    check(line.estimateWaitingTime(15) == 45 && line.estimateWaitingTime(15, 2) == 30, "waiting time = rounds x transaction time");
 
-    check(q.estimateWaitingTime(5) == 15, "waiting time = 15 for 3 patients x 5 min");
+    patientType p;
+    line.dequeue(p);
+    check(p.getID() == 50, "dequeue serves the first patient (FIFO)");
+    line.enqueue(patientType(20, "30104041234567", "Sara", "Mahmoud", 19, 'F'));   // uses the freed slot
+    check(line.back().getID() == 20 && line.size() == 3, "circular array reuses the freed slot");
 
-    check(q.dequeue()->id == 1, "dequeue gives patient 1 first");
-    check(q.dequeue()->id == 2, "dequeue gives patient 2 second");
-    check(q.count() == 1, "count is 1 after two dequeues");
-    check(q.estimateWaitingTime(5) == 5, "waiting time = 5 for 1 patient");
+    std::cout << "  serving order:";
+    while (line.dequeue(p)) std::cout << ' ' << p.getID();
+    std::cout << '\n';
+    check(line.isEmptyQueue() && !line.dequeue(p), "dequeue on empty queue fails safely");
 
-    check(q.enqueue(makePatient(4, "Mona")), "enqueue patient 4 (wrap-around)");
-    check(q.enqueue(makePatient(5, "Hana")), "enqueue patient 5 (wrap-around)");
-    check(q.isFull(), "queue is full again after wrap-around");
-    check(q.back()->id == 5, "back is patient 5 after wrap-around");
-    check(q.dequeue()->id == 3, "FIFO still correct: patient 3");
-    check(q.dequeue()->id == 4, "FIFO still correct: patient 4");
-    check(q.dequeue()->id == 5, "FIFO still correct: patient 5");
-    check(q.isEmpty(), "queue is empty after removing everyone");
-    check(q.estimateWaitingTime(5) == 0, "waiting time = 0 for empty queue");
+    line.destroyQueue();
+    check(line.isFullQueue(), "destroyed queue accepts nothing");
+    line.initializeQueue();
+    check(line.enqueue(patientType(1)) && line.size() == 1, "initializeQueue makes it usable again");
 
-    q.enqueue(makePatient(6, "Nour"));
-    q.destroy();
-    check(q.isEmpty(), "queue is empty after destroy");
-    check(!q.enqueue(makePatient(7, "Test")), "enqueue after destroy is rejected");
-    q.initialize(2);
-    check(q.enqueue(makePatient(8, "Yara")), "enqueue works after re-initialize");
-    check(q.front()->name == "Yara", "front data is correct after re-initialize");
-
-    std::cout << "Queue result: " << passed << " passed, " << failed << " failed.\n";
-    recordResult("Queue", passed, failed);
+    linkedQueueType<int> linked;               // linked version: never full
+    for (int i = 1; i <= 1000; i++) linked.enqueue(i);
+    int first;
+    linked.dequeue(first);
+    check(first == 1 && linked.size() == 999 && !linked.isFullQueue(), "linked queue: FIFO and never full");
 }
-} // namespace T_TestQueue
-void testQueue() { T_TestQueue::testQueue(); }
 
-// ======================================================================
-// tests/TestStack.cpp
-// ======================================================================
-namespace T_TestStack {
-// Owner: Zeyad abdallah gamal
-// Tests: LIFO order, empty pop/peek, independent history per patient, copies.
+// ============================================================
+// tests/TestEmergency.cpp
+// ============================================================
+// Abdulaziz Abdulrahman Hassan (insert / remove / peek) + Abdulrahman mohamed ali (update)
 
-namespace {
+void testEmergency() {
+    section("B. Emergency - Priority Queue (max-heap)");
+    priorityQueueType<patientType> er(2);       // small on purpose, so it has to grow
+    check(er.isEmpty(), "new priority queue is empty");
 
-int passed = 0;
-int failed = 0;
+    er.insert(patientType(50), NORMAL);
+    er.insert(patientType(30), CRITICAL);
+    er.insert(patientType(70), NORMAL);
+    er.insert(patientType(20), CRITICAL);
+    check(er.size() == 4, "array grew past its first size (4 patients)");
+    check(!er.insert(patientType(30), NORMAL), "same patient cannot be added twice");
+    check(er.peek().getID() == 30 && er.peekPriority() == CRITICAL, "peek = first critical patient (#30)");
 
-void check(bool condition, const std::string& name) {
-    if (condition) {
-        passed++;
-        std::cout << "  PASS: " << name << '\n';
-    } else {
-        failed++;
-        std::cout << "  FAIL: " << name << '\n';
+    // ---- Abdulrahman mohamed ali ----
+    check(er.findItem(patientType(70)) != -1 && er.findItem(patientType(99)) == -1, "findItem: sequential search");
+    check(er.updatePriority(patientType(70), CRITICAL), "#70 upgraded Normal -> Critical");
+    check(er.updatePriority(patientType(30), NORMAL), "#30 downgraded Critical -> Normal");
+    check(!er.updatePriority(patientType(99), CRITICAL), "unknown patient cannot be updated");
+
+    std::cout << "  serving order:";
+    patientType p;
+    int order[4], k = 0;
+    while (er.removeHighest(p)) {
+        std::cout << " #" << p.getID();
+        order[k++] = p.getID();
     }
+    std::cout << '\n';
+    check(order[0] == 70 && order[1] == 20 && order[2] == 50 && order[3] == 30,
+          "critical first (#70 arrived before #20), then normal by arrival (#50, #30)");
+    check(er.isEmpty() && !er.removeHighest(p), "remove on empty queue fails safely");
 }
 
-VisitRecord makeVisit(int patientID, int doctorID, const std::string& date,
-                      const std::string& diagnosis) {
-    return VisitRecord{patientID, doctorID, date, diagnosis, "Treatment for " + diagnosis};
+// ============================================================
+// tests/TestDoctorList.cpp
+// ============================================================
+// Owner: Abdelrahman Roshdy Abdelsattar
+
+static std::string forward(const doublyLinkedList<int>& list) {
+    std::ostringstream out;
+    list.print(out);
+    return out.str();
 }
 
-} // namespace
+static std::string backward(const doublyLinkedList<int>& list) {
+    std::ostringstream out;
+    list.reversePrint(out);
+    return out.str();
+}
+
+void testDoctorList() {
+    section("C. Doctors - Doubly Linked List");
+    doublyLinkedList<doctorType> doctors;
+    check(doctors.isEmptyList(), "new list is empty");
+    doctors.insert(doctorType(3, "Karim", "Fathy", "Cardiology"));
+    doctors.insert(doctorType(1, "Hala", "Nabil", "Pediatrics"));
+    doctors.insert(doctorType(2, "Tarek", "Saad", "Orthopedics"));
+    std::cout << "  forward : ";
+    doctors.print(std::cout, "  ");
+    std::cout << "\n  backward: ";
+    doctors.reversePrint(std::cout, "  ");
+    std::cout << '\n';
+    check(doctors.front().getID() == 1 && doctors.back().getID() == 3, "kept sorted by ID (front 1, back 3)");
+    check(!doctors.insert(doctorType(2)), "duplicate doctor ID rejected");
+    check(doctors.search(doctorType(2)) && !doctors.search(doctorType(9)), "search finds 2, not 9");
+
+    // The four insert cases and the delete cases, checked with int keys.
+    doublyLinkedList<int> list;
+    list.insert(20);                            // case 1: empty list
+    list.insert(10);                            // case 2: at the beginning
+    list.insert(40);                            // case 3: at the end
+    list.insert(30);                            // case 4: in the middle
+    check(forward(list) == "10 20 30 40 " && backward(list) == "40 30 20 10 ", "insert: all 4 cases, both directions");
+    check(list.length() == 4, "length = 4");
+
+    list.deleteNode(10);                        // first node
+    list.deleteNode(30);                        // middle node
+    list.deleteNode(40);                        // last node
+    check(forward(list) == "20 " && backward(list) == "20 ", "delete first, middle and last keep both links right");
+    check(!list.deleteNode(99), "delete of a missing item fails");
+
+    doublyLinkedList<int> copy(list);           // copy constructor makes new nodes
+    copy.insert(5);
+    check(list.length() == 1 && copy.length() == 2, "copied list is independent");
+    list.destroy();
+    check(list.isEmptyList() && !list.deleteNode(20), "destroyed list is empty");
+}
+
+// ============================================================
+// tests/TestStack.cpp
+// ============================================================
+// Owner: Zeyad abdallah gamal
 
 void testStack() {
-    passed = 0;
-    failed = 0;
-    std::cout << "\n--- Stack (Medical History) Tests ---\n";
+    section("D. Medical History - Stack (LIFO)");
+    linkedStackType<visitRecord> history;
+    check(history.isEmptyStack() && !history.pop(), "empty stack: pop fails (underflow)");
 
-    // 1) Empty stack
-    MedicalStack empty;
-    check(empty.isEmpty(), "new stack is empty");
-    check(empty.size() == 0, "new stack has size 0");
-    check(!empty.peek().has_value(), "peek on empty stack returns nullopt");
-    check(!empty.pop().has_value(), "pop on empty stack returns nullopt");
-    check(empty.isEmpty(), "stack is still empty after failed pop");
+    history.push({50, 3, "2026-10-01", "Flu", "Rest and fluids"});
+    history.push({50, 2, "2026-11-05", "Knee pain", "Physiotherapy"});
+    history.push({50, 3, "2026-12-01", "Check-up", "None"});
+    std::cout << "  history of patient #50 (newest first):\n";
+    printStack(history, std::cout);
+    check(history.size() == 3, "printing used a copy: all 3 visits are still there");
+    check(history.top().date == "2026-12-01", "top (peek) = latest visit");
 
-    // 2) Two visits: the last visit comes out first (LIFO)
-    MedicalStack history;
-    history.push(makeVisit(1, 10, "2026-11-01", "Flu"));
-    history.push(makeVisit(1, 11, "2026-11-20", "Back pain"));
-    check(!history.isEmpty(), "stack is not empty after two pushes");
-    check(history.size() == 2, "size is 2 after two pushes");
+    linkedStackType<visitRecord> backup(history);   // copy constructor
+    history.pop();
+    check(history.top().date == "2026-11-05", "pop removes the latest visit");
+    check(backup.size() == 3 && backup.top().date == "2026-12-01", "copy is a separate stack");
 
-    auto top = history.peek();
-    check(top.has_value() && top->diagnosis == "Back pain", "peek shows the latest visit");
-    check(history.size() == 2, "peek does not remove anything");
+    stackType<int> arrayStack(2);               // array version from Lec 7
+    arrayStack.push(1);
+    arrayStack.push(2);
+    check(arrayStack.isFullStack() && !arrayStack.push(3), "array stack: full stack rejects push (overflow)");
+    check(arrayStack.top() == 2, "array stack: top is the last pushed item");
+    stackType<int> other;
+    other = arrayStack;                          // overloaded assignment operator
+    arrayStack.pop();
+    check(other.top() == 2 && arrayStack.top() == 1, "array stack: assignment makes a deep copy");
 
-    auto first = history.pop();
-    check(first.has_value() && first->date == "2026-11-20", "first pop returns the latest visit");
-    auto second = history.pop();
-    check(second.has_value() && second->date == "2026-11-01", "second pop returns the older visit");
-    check(history.isEmpty(), "stack is empty after popping everything");
-    check(!history.pop().has_value(), "extra pop returns nullopt");
-
-    // 3) Every patient has an independent history (same idea as histories_ in HospitalSystem)
-    std::map<int, MedicalStack> histories;
-    histories[1].push(makeVisit(1, 10, "2026-11-02", "Cold"));
-    histories[2].push(makeVisit(2, 12, "2026-11-03", "Fracture"));
-    histories[2].push(makeVisit(2, 12, "2026-11-10", "Follow-up"));
-    check(histories[1].size() == 1, "patient 1 has 1 visit");
-    check(histories[2].size() == 2, "patient 2 has 2 visits");
-    histories[2].pop();
-    check(histories[1].peek()->diagnosis == "Cold", "popping patient 2 does not touch patient 1");
-    check(histories[2].peek()->diagnosis == "Fracture", "patient 2 top is now the older visit");
-
-    // 4) A copy is a separate stack with the same order
-    MedicalStack original;
-    original.push(makeVisit(3, 10, "2026-10-01", "A"));
-    original.push(makeVisit(3, 10, "2026-10-02", "B"));
-    MedicalStack copy = original;
-    copy.pop();
-    check(original.size() == 2, "changing the copy does not change the original");
-    check(original.peek()->diagnosis == "B", "original keeps its top after copy");
-    check(copy.peek()->diagnosis == "A", "copy keeps the same order");
-
-    // 5) clear() frees everything and the stack is usable again
-    original.clear();
-    check(original.isEmpty() && original.size() == 0, "clear empties the stack");
-    original.push(makeVisit(3, 10, "2026-12-01", "C"));
-    check(original.peek()->diagnosis == "C", "stack works again after clear");
-
-    std::cout << "Stack result: " << passed << " passed, " << failed << " failed.\n";
-    recordResult("Stack", passed, failed);
+    stackADT<int>* stacks[] = {&arrayStack, new linkedStackType<int>};
+    stacks[1]->push(7);                          // same interface, two implementations
+    check(stacks[0]->top() == 1 && stacks[1]->top() == 7 && !stacks[1]->isFullStack(),
+          "stackADT pointer works with both versions");
+    delete stacks[1];
 }
-} // namespace T_TestStack
-void testStack() { T_TestStack::testStack(); }
 
-// ======================================================================
+// ============================================================
+// tests/TestBST.cpp
+// ============================================================
+// Fatma tamer sobhy (insert / search / tree info) + Ahmed Abo Amer El-sagher (traversals / delete)
+
+static std::string inorderOf(const bSearchTreeType<int>& tree) {
+    std::ostringstream out;
+    tree.inorderTraversal(out);
+    return out.str();
+}
+
+void testBST() {
+    section("E. Patient Search - Binary Search Tree");
+    bSearchTreeType<patientType> patients;
+    int ids[] = {50, 30, 70, 20, 40, 60, 80};
+    const char* names[] = {"Ahmed", "Mona", "Omar", "Sara", "Youssef", "Nour", "Laila"};
+    for (int i = 0; i < 7; i++)
+        patients.insert(patientType(ids[i], "2990101123450" + std::to_string(i), names[i], "Ali", 20 + i));
+    std::cout << "  inorder (sorted by ID):\n";
+    patients.inorderTraversal(std::cout, "\n");
+
+    // ---- Fatma tamer sobhy ----
+    patientType* found = patients.search(patientType(40));
+    check(found != nullptr && found->getFirstName() == "Youssef", "search(40) returns the stored patient (Youssef)");
+    check(patients.search(patientType(45)) == nullptr, "search(45) -> not found");
+    check(!patients.insert(patientType(30)), "duplicate ID rejected");
+    check(patients.treeNodeCount() == 7 && patients.treeLeavesCount() == 4 && patients.treeHeight() == 3,
+          "7 nodes, 4 leaves, height 3");
+
+    // ---- Ahmed Abo Amer El-sagher ----
+    bSearchTreeType<int> tree;
+    int keys[] = {60, 50, 70, 30, 53, 80, 35, 57, 75, 32, 40, 77, 48, 45};
+    for (int k : keys) tree.insert(k);
+    std::ostringstream pre, post;
+    tree.preorderTraversal(pre);
+    tree.postorderTraversal(post);
+    std::cout << "  inorder  : " << inorderOf(tree) << "\n  preorder : " << pre.str()
+              << "\n  postorder: " << post.str() << '\n';
+    check(pre.str().compare(0, 9, "60 50 30 ") == 0, "preorder visits the root first");
+    check(post.str().compare(post.str().size() - 3, 3, "60 ") == 0, "postorder visits the root last");
+
+    bSearchTreeType<int> before(tree);          // copy, to compare after deleting
+    tree.deleteNode(45);                        // case 1: leaf
+    tree.deleteNode(40);                        // case 2: no left subtree
+    tree.deleteNode(80);                        // case 3: no right subtree
+    tree.deleteNode(50);                        // case 4: two subtrees
+    std::cout << "  after deleting 45, 40, 80, 50: " << inorderOf(tree) << '\n';
+    check(inorderOf(tree) == "30 32 35 48 53 57 60 70 75 77 ", "all 4 delete cases keep the BST order");
+    check(!tree.deleteNode(99), "deleting a missing key fails");
+    check(before.treeNodeCount() == 14, "copied tree was not changed");
+
+    tree.destroyTree();
+    check(tree.isEmpty() && tree.treeHeight() == 0, "destroyTree empties the tree");
+}
+
+// ============================================================
+// tests/TestHashTable.cpp
+// ============================================================
+// Owner: Ahmed Hazem Mohamed
+
+void testHashTable() {
+    section("F. Patient Records - Hash Table");
+    hashTable records(11);                      // small table so a collision happens
+    patientType a(1, "29801011234567", "Ahmed", "Ali");
+    patientType b(2, "29902021234567", "Mona", "Hassan");
+    patientType c(3, "30003031234567", "Omar", "Khaled");
+    patientType d(4, "30104041234567", "Sara", "Mahmoud");
+    records.insertRecord(a);
+    records.insertRecord(b);
+    records.insertRecord(c);
+    records.insertRecord(d);
+    records.insertRecord(patientType(5, "29801011234578", "Youssef", "Adel"));   // same bucket as Ahmed
+    std::cout << "  chaining, HTSize = 11, h(X) = X mod 11:\n";
+    records.print(std::cout);
+
+    check(hashNationalID("29801011234567", 11) == 29801011234567LL % 11, "h(X) equals X mod HTSize");
+    check(hashNationalID("29801011234578", 11) == hashNationalID("29801011234567", 11),
+          "Youssef and Ahmed are synonyms (collision) -> same chain");
+    check(records.count() == 5, "5 records inserted");
+    check(!records.insertRecord(a), "duplicate National ID rejected");
+    patientRecord* r = records.searchRecord("30003031234567");
+    check(r != nullptr && r->info.getID() == 3, "search by National ID finds Omar");
+    r->history.push({3, 1, "2026-12-01", "Fever", "Paracetamol"});
+    check(records.searchRecord("30003031234567")->history.size() == 1, "record keeps the visit history");
+    check(records.deleteRecord("29902021234567") && records.searchRecord("29902021234567") == nullptr,
+          "delete removes the record");
+    check(!records.deleteRecord("00000000000000"), "deleting a missing record fails");
+
+    // Open addressing. Keys from Lec 9: 12, 22, 32 all hash to 2 in a table of 10.
+    probingHashTable linear(10, LINEAR_PROBING);
+    linear.insert(patientType(12, "00000000000012"));
+    linear.insert(patientType(22, "00000000000022"));
+    linear.insert(patientType(32, "00000000000032"));
+    check(linear.lastProbes() == 3, "linear probing: 32 checks slots 2, 3 and lands on 4");
+    linear.remove("00000000000022");
+    std::cout << "  linear probing after deleting 22:\n";
+    linear.print(std::cout);
+    patientType found;
+    check(linear.search("00000000000032", found) && found.getID() == 32,
+          "tombstone keeps the chain: 32 is still found after deleting 22");
+
+    // Lec 9 example: 89, 18, 49, 58 with (t + i^2) % 10
+    probingHashTable quadratic(10, QUADRATIC_PROBING);
+    quadratic.insert(patientType(89, "00000000000089"));
+    quadratic.insert(patientType(18, "00000000000018"));
+    quadratic.insert(patientType(49, "00000000000049"));
+    quadratic.insert(patientType(58, "00000000000058"));
+    std::cout << "  quadratic probing with 89, 18, 49, 58:\n";
+    quadratic.print(std::cout);
+    check(quadratic.search("00000000000049", found) && quadratic.lastProbes() == 2, "49 goes to slot 0 (9+1)");
+    check(quadratic.search("00000000000058", found) && quadratic.lastProbes() == 3, "58 goes to slot 2 (8+4)");
+}
+
+// ============================================================
+// tests/TestHospitalMap.cpp
+// ============================================================
+// Owner: Ibrahim Ahmed Mohamed
+
+void testHospitalMap() {
+    section("Bonus - Hospital Map (Graph: BFS / DFS)");
+    hospitalMap map(10);
+    const char* names[] = {"Reception", "Emergency", "Radiology", "Lab", "Surgery", "ICU", "Pharmacy"};
+    for (const char* n : names) map.addDepartment(n);
+    int corridors[][2] = {{0, 1}, {0, 3}, {0, 6}, {1, 2}, {1, 4}, {2, 3}, {4, 5}, {3, 6}};
+    for (auto& c : corridors) map.addCorridor(c[0], c[1]);
+
+    std::cout << "  adjacency lists:\n";
+    map.printGraph(std::cout);
+    std::cout << "  adjacency matrix (symmetric, undirected):\n";
+    map.printAdjacencyMatrix(std::cout);
+
+    std::ostringstream dfs, bfs, route;
+    map.depthFirstTraversal(0, dfs);
+    map.breadthFirstTraversal(0, bfs);
+    std::cout << "  DFS from Reception: " << dfs.str() << "\n  BFS from Reception: " << bfs.str() << '\n';
+    check(dfs.str() == "Reception Emergency Radiology Lab Pharmacy Surgery ICU ", "DFS goes deep first");
+    check(bfs.str() == "Reception Emergency Lab Pharmacy Radiology Surgery ICU ", "BFS goes level by level");
+
+    int steps = map.shortestRoute(map.findDepartment("Pharmacy"), map.findDepartment("ICU"), route);
+    std::cout << "  shortest route: " << route.str() << " (" << steps << " corridors)\n";
+    check(steps == 4, "Pharmacy -> ICU takes 4 corridors");
+    check(!map.addCorridor(0, 1), "duplicate corridor rejected");
+}
+
+void testIntegration() {
+    section("Integration - hospitalSystem (all parts together)");
+    hospitalSystem hospital;
+    hospital.loadSampleData();
+
+    check(hospital.findPatient(70) != nullptr, "registered patient found by ID (BST)");
+    check(!hospital.registerPatient(patientType(50, "29801011234567", "Dup", "Dup", 30)), "duplicate ID rejected");
+    check(!hospital.registerPatient(patientType(90, "29902021234567", "Dup", "NID", 30)), "duplicate National ID rejected");
+
+    hospital.joinWaitingLine(50);
+    hospital.joinWaitingLine(30);
+    hospital.joinEmergency(70, NORMAL);
+    hospital.updateSeverity(70, CRITICAL);
+    patientType next;
+    hospital.callNextPatient(next);
+    check(next.getID() == 70, "emergency patient is called before the waiting line");
+    hospital.callNextPatient(next);
+    check(next.getID() == 50, "then the waiting line in FIFO order");
+
+    check(hospital.recordVisit({50, 3, "2026-12-11", "Flu", "Rest"}), "visit saved (doctor 3 exists)");
+    check(!hospital.recordVisit({50, 99, "2026-12-11", "Flu", "Rest"}), "visit with unknown doctor rejected");
+    check(hospital.findRecord(50)->history.top().diagnosis == "Flu", "BST -> hash table -> history works");
+
+    check(hospital.deletePatient(20) && hospital.findPatient(20) == nullptr, "delete removes the patient from BST and hash");
+    check(hospital.registerPatient(patientType(20, "30104041234567", "Sara", "Mahmoud", 19, 'F')),
+          "same ID and National ID can register again after delete");
+}
+
+// ============================================================
 // main.cpp
-// ======================================================================
-// ======================================================================
-// main — runs EVERY part of the project at once:
-//   1) a full automatic demo of all six data structures + the integration
-//   2) all unit and integration tests
-//   3) (optional) the interactive hospital menu
-// ======================================================================
-namespace demo {
-
-void title(const std::string& t) {
-    std::cout << "\n==================================================\n"
-              << "  " << t << "\n"
-              << "==================================================\n";
-}
-
-void show(const Patient& p) {
-    std::cout << "  #" << p.id << "  " << p.name << "  (NID " << p.nationalID
-              << ", age " << p.age << ", " << p.gender << ")\n";
-}
-
-void showDoctors(const std::vector<Doctor>& v) {
-    for (const Doctor& d : v)
-        std::cout << "  Dr #" << d.id << "  " << d.name << "  - " << d.specialization << '\n';
-}
-
-void runAll() {
-    const std::vector<Patient> patients = {
-        {50, "29801011234567", "Ahmed Ali",     30, "Male"},
-        {30, "29902021234567", "Mona Hassan",   25, "Female"},
-        {70, "30003031234567", "Omar Khaled",   40, "Male"},
-        {20, "30104041234567", "Sara Mahmoud",  19, "Female"},
-        {40, "29505051234567", "Youssef Adel",  52, "Male"},
-        {60, "29206061234567", "Nour Samir",    61, "Female"},
-    };
-
-    // ---------- Validation ----------
-    title("0. Validation (Models / Validation)");
-    for (const Patient& p : patients)
-        std::cout << "  Patient #" << p.id << " valid? " << (isValidPatient(p) ? "yes" : "no") << '\n';
-    Patient bad{-1, "123", "", 200, ""};
-    std::cout << "  Bad patient (id -1, NID '123') valid? " << (isValidPatient(bad) ? "yes" : "no") << '\n';
-
-    // ---------- A. Queue ----------
-    title("A. Normal patients - Circular Queue (FIFO)");
-    PatientQueue q;
-    q.initialize(4);
-    for (const Patient& p : patients) {
-        bool ok = q.enqueue(p);
-        std::cout << "  enqueue #" << p.id << (ok ? "  -> joined" : "  -> QUEUE FULL, rejected") << '\n';
-    }
-    std::cout << "  count = " << q.count()
-              << ", estimated wait (10 min each) = " << q.estimateWaitingTime(10) << " min\n";
-    if (auto f = q.front()) std::cout << "  front = #" << f->id << " " << f->name << '\n';
-    if (auto b = q.back())  std::cout << "  back  = #" << b->id << " " << b->name << '\n';
-    while (auto p = q.dequeue()) std::cout << "  call next -> #" << p->id << " " << p->name << '\n';
-    std::cout << "  queue empty now? " << (q.isEmpty() ? "yes" : "no") << '\n';
-
-    // ---------- B. Emergency heap ----------
-    title("B. Emergency - Max-Heap Priority Queue");
-    EmergencyQueue er;
-    er.insert(patients[0], Severity::Normal);
-    er.insert(patients[1], Severity::Critical);
-    er.insert(patients[2], Severity::Normal);
-    er.insert(patients[3], Severity::Critical);
-    std::cout << "  inserted #50 Normal, #30 Critical, #70 Normal, #20 Critical\n";
-    if (auto top = er.peek()) std::cout << "  peek (highest priority) = #" << top->id << '\n';
-    std::cout << "  update #70 -> Critical: " << (er.updateSeverity(70, Severity::Critical) ? "done" : "not found") << '\n';
-    std::cout << "  findPatient(999) = " << er.findPatient(999) << "  (-1 = not found)\n";
-    std::cout << "  serving order:";
-    while (auto p = er.removeHighestPriority()) std::cout << " #" << p->id;
-    std::cout << "\n";
-
-    // ---------- C. Doctors ----------
-    title("C. Doctors - Doubly Linked List");
-    DoctorList docs;
-    docs.insertDoctor({3, "Dr. Karim",  "Cardiology"});
-    docs.insertDoctor({1, "Dr. Hala",   "Pediatrics"});
-    docs.insertDoctor({2, "Dr. Tarek",  "Orthopedics"});
-    std::cout << "  duplicate Dr #2 inserted? " << (docs.insertDoctor({2, "Dup", "X"}) ? "yes" : "no") << '\n';
-    std::cout << "  forward:\n";  showDoctors(docs.traverseForward());
-    std::cout << "  backward:\n"; showDoctors(docs.traverseBackward());
-    std::cout << "  delete Dr #1: " << (docs.deleteDoctor(1) ? "done" : "not found") << '\n';
-    showDoctors(docs.traverseForward());
-
-    // ---------- D. Medical history stack ----------
-    title("D. Medical history - Stack (LIFO)");
-    MedicalStack history;
-    history.push({50, 3, "2026-10-01", "Flu",          "Rest + fluids"});
-    history.push({50, 2, "2026-11-05", "Knee pain",    "Physiotherapy"});
-    history.push({50, 3, "2026-12-01", "Check-up",     "None"});
-    std::cout << "  patient #50 has " << history.size() << " visits (newest first):\n";
-    history.print(std::cout);
-    if (auto v = history.peek()) std::cout << "  latest visit: " << v->date << " - " << v->diagnosis << '\n';
-    if (auto v = history.pop())  std::cout << "  removed latest: " << v->date << '\n';
-    history.print(std::cout);
-
-    // ---------- E. BST ----------
-    title("E. Search by patient ID - Binary Search Tree");
-    PatientBST bst;
-    for (const Patient& p : patients) bst.insert(p);
-    std::cout << "  in-order (sorted by ID):\n";
-    for (const Patient& p : bst.inorder()) show(p);
-    if (auto p = bst.search(40)) { std::cout << "  search 40 -> found:\n"; show(*p); }
-    std::cout << "  search 99 -> " << (bst.search(99) ? "found" : "not found") << '\n';
-    std::cout << "  delete 50 (root): " << (bst.deletePatient(50) ? "done" : "not found") << "; IDs now:";
-    for (const Patient& p : bst.inorder()) std::cout << ' ' << p.id;
-    std::cout << '\n';
-
-    // ---------- F. Hash table ----------
-    title("F. Search by National ID - Hash Table (chaining)");
-    PatientHashTable table(7);
-    for (const Patient& p : patients) table.insertRecord(p);
-    std::cout << "  " << table.count() << " records:\n";
-    table.display(std::cout);
-    if (auto p = table.searchRecord("30003031234567")) { std::cout << "  lookup 30003031234567 ->\n"; show(*p); }
-    std::cout << "  delete 29902021234567: " << (table.deleteRecord("29902021234567") ? "done" : "not found")
-              << ", records left = " << table.count() << '\n';
-
-    // ---------- Integration ----------
-    title("G. Integration - HospitalSystem (BST + Hash + History together)");
-    HospitalSystem hs;
-    for (const Patient& p : patients)
-        std::cout << "  register #" << p.id << ": " << (hs.registerPatient(p) ? "ok" : "rejected") << '\n';
-    std::cout << "  register duplicate #50: " << (hs.registerPatient(patients[0]) ? "ok" : "rejected") << '\n';
-    std::cout << "  delete #20: " << (hs.deletePatient(20) ? "ok" : "not found") << '\n';
-    std::cout << "  register #20 again: " << (hs.registerPatient(patients[3]) ? "ok" : "rejected") << '\n';
-}
-
-} // namespace demo
+// ============================================================
+// Hospital Management System - Data Structures project, NINU 2026/2027
+// main runs every part and prints its results. Run with --menu for the interactive system.
 
 int main(int argc, char* argv[]) {
-    if (argc > 1 && std::string(argv[1]) == "--test") return runSystemTests() == 0 ? 0 : 1;
-    if (argc > 1 && std::string(argv[1]) == "--menu") { HospitalSystem system; system.run(); return 0; }
-
-    std::cout << "##################################################\n"
-              << "#   HOSPITAL MANAGEMENT SYSTEM - FULL RUN         #\n"
-              << "##################################################\n";
-
-    demo::runAll();
-
-    demo::title("H. All tests (every data structure + integration)");
-    int failed = runSystemTests();
-
-    std::cout << "\n##################################################\n"
-              << "#   DONE - every part ran successfully            #\n"
-              << "#   (interactive menu: run with --menu)           #\n"
-              << "##################################################\n";
-    return failed == 0 ? 0 : 1;
+    if (argc > 1 && std::string(argv[1]) == "--menu") {
+        hospitalSystem hospital;
+        hospital.loadSampleData();
+        hospital.run();
+        return 0;
+    }
+    return runAllTests() == 0 ? 0 : 1;
 }
