@@ -1,396 +1,226 @@
-// Owner: Ibrahim Ahmed Mohamed (system integration / main menu)
 #include "HospitalSystem.h"
-#include "SystemTests.h"
-#include "Validation.h"
-
-#include <algorithm>
-#include <charconv>
-#include <exception>
-#include <initializer_list>
 #include <iostream>
 #include <limits>
-#include <optional>
-#include <stdexcept>
-#include <string>
-#include <string_view>
-#include <system_error>
 
-namespace {
-constexpr int normalQueueCapacity = 50;
+// Owner: Ibrahim Ahmed Mohamed
 
-struct EndOfInput {};
-class IndexSyncError : public std::runtime_error {
-    using std::runtime_error::runtime_error;
-};
-
-std::string readText(std::string_view prompt) {
-    for (;;) {
-        std::cout << prompt;
-        std::string line;
-        if (!std::getline(std::cin, line)) throw EndOfInput{};
-
-        const auto first = line.find_first_not_of(" \t\r\n");
-        if (first != std::string::npos) {
-            const auto last = line.find_last_not_of(" \t\r\n");
-            return line.substr(first, last - first + 1);
-        }
-        std::cout << "Please enter a value.\n";
-    }
+hospitalSystem::hospitalSystem() : waitingLine(50), emergency(10), records(101), map(10) {
+    const char* departments[] = {"Reception", "Emergency", "Radiology", "Lab", "Surgery", "ICU", "Pharmacy"};
+    for (const char* name : departments)
+        map.addDepartment(name);
+    int corridors[][2] = {{0, 1}, {0, 3}, {0, 6}, {1, 2}, {1, 4}, {2, 3}, {4, 5}, {3, 6}};
+    for (auto& c : corridors)
+        map.addCorridor(c[0], c[1]);
 }
 
-int readInt(std::string_view prompt, int minimum = 1,
-            int maximum = std::numeric_limits<int>::max()) {
-    for (;;) {
-        const auto text = readText(prompt);
-        int value{};
-        const char* end = text.data() + text.size();
-        const auto result = std::from_chars(text.data(), end, value);
-        if (result.ec == std::errc{} && result.ptr == end &&
-            value >= minimum && value <= maximum) {
-            return value;
-        }
-        std::cout << "Enter a whole number from " << minimum << " to " << maximum << ".\n";
-    }
-}
-
-int menu(std::string_view title, std::initializer_list<std::string_view> options,
-         std::string_view zero = "Back") {
-    std::cout << "\n=== " << title << " ===\n";
-    int number = 0;
-    for (auto option : options) std::cout << ++number << ". " << option << '\n';
-    std::cout << "0. " << zero << '\n';
-    return readInt("Choice: ", 0, number);
-}
-
-Patient readPatient() {
-    Patient p;
-    p.id = readInt("Patient ID: ");
-    p.nationalID = readText("National ID (14 digits): "); // Preserve leading zeroes.
-    p.name = readText("Full name: ");
-    p.age = readInt("Age: ", 0);
-    p.gender = readText("Gender: ");
-    return p;
-}
-
-Severity readSeverity() {
-    return readInt("Severity (1 Normal, 2 Critical): ", 1, 2) == 2
-        ? Severity::Critical : Severity::Normal;
-}
-
-void printPatient(const Patient& p) {
-    std::cout << "Patient " << p.id << " | " << p.name << " | National ID: "
-              << p.nationalID << " | Age: " << p.age << " | Gender: " << p.gender << '\n';
-}
-
-void showPatient(const std::optional<Patient>& patient, std::string_view emptyMessage) {
-    if (patient) printPatient(*patient);
-    else std::cout << emptyMessage << '\n';
-}
-
-void showVisit(const std::optional<VisitRecord>& visit) {
-    if (!visit) {
-        std::cout << "No visits on record.\n";
-        return;
-    }
-    std::cout << "Patient " << visit->patientID << " | Doctor " << visit->doctorID
-              << " | Date: " << visit->date << "\nDiagnosis: " << visit->diagnosis
-              << "\nTreatment: " << visit->treatment << '\n';
-}
-
-// The hash change is already applied. Undo it if the BST rejects the same change.
-template <typename ChangeTree, typename UndoHash>
-bool finishIndexChange(ChangeTree changeTree, UndoHash undoHash) {
-    std::exception_ptr originalFailure;
-    try {
-        if (changeTree()) return true;
-    } catch (...) {
-        originalFailure = std::current_exception();
-    }
-
-    bool restored = false;
-    try {
-        restored = undoHash();
-    } catch (...) {
-        throw IndexSyncError("The record index threw an error during rollback.");
-    }
-    if (!restored) throw IndexSyncError("The record index rejected the rollback.");
-    if (originalFailure) std::rethrow_exception(originalFailure);
-    return false;
-}
-} // namespace
-
-bool HospitalSystem::registerPatient(const Patient& patient) {
-    if (!isValidPatient(patient) || patients_.search(patient.id) ||
-        records_.searchRecord(patient.nationalID)) {
-        return false;
-    }
-
-    // Reserve the history before changing either index. Registration alone never queues a patient.
-    const auto [position, inserted] = careByID_.try_emplace(patient.id);
-    if (!inserted) return false;
-    try {
-        if (records_.insertRecord(patient) && finishIndexChange(
-                [&] { return patients_.insert(patient); },
-                [&] { return records_.deleteRecord(patient.nationalID); })) {
-            return true;
-        }
-    } catch (...) {
-        careByID_.erase(position);
-        throw;
-    }
-    careByID_.erase(position);
-    return false;
-}
-
-bool HospitalSystem::deletePatient(int patientID) {
-    const auto care = careByID_.find(patientID);
-    if (care == careByID_.end() || care->second.status != CareStatus::Available) return false;
-
-    const auto patient = patients_.search(patientID);
-    if (!patient) return false;
-    const auto record = records_.searchRecord(patient->nationalID);
-    if (!record || record->id != patientID) return false;
-
-    if (!records_.deleteRecord(patient->nationalID)) return false;
-    if (!finishIndexChange([&] { return patients_.deletePatient(patientID); },
-                           [&] { return records_.insertRecord(*record); })) {
-        return false;
-    }
-    careByID_.erase(care); // An explicitly deleted patient takes their visit history with them.
+bool hospitalSystem::registerPatient(const patientType& patient) {
+    if (!isValidPatient(patient)) return false;
+    if (findPatient(patient.getID()) != nullptr) return false;
+    if (!records.insertRecord(patient)) return false;           // National ID already used
+    patientsByID.insert(patient);
     return true;
 }
 
-PatientQueue& HospitalSystem::normalQueue() {
-    if (!normalQueueReady_) {
-        normalQueue_.initialize(normalQueueCapacity);
-        normalQueueReady_ = true;
-    }
-    return normalQueue_;
+bool hospitalSystem::deletePatient(int patientID) {
+    patientType* patient = findPatient(patientID);
+    if (patient == nullptr) return false;
+    if (emergency.findItem(*patient) != -1) return false;        // still waiting in the ER
+    records.deleteRecord(patient->getNationalID());               // removes the history too
+    return patientsByID.deleteNode(patientType(patientID));
 }
 
-DoctorList& HospitalSystem::doctorList() {
-    if (!doctorsReady_) {
-        doctors_.initialize();
-        doctorsReady_ = true;
-    }
-    return doctors_;
+patientType* hospitalSystem::findPatient(int patientID) const {
+    return patientsByID.search(patientType(patientID));
 }
 
-void HospitalSystem::joinQueue(QueueType queue) {
-    const int id = readInt("Registered patient ID: ");
-    const auto patient = patients_.search(id);
-    if (!patient) {
-        std::cout << "Register this patient first.\n";
-        return;
-    }
-    auto& care = careByID_.at(id);
-    if (care.status != CareStatus::Available) {
-        std::cout << "Patient is already waiting or in consultation.\n";
-        return;
-    }
-    const bool admitted = queue == QueueType::Normal
-        ? normalQueue().enqueue(*patient)
-        : emergencyQueue_.insert(*patient, readSeverity());
-    if (admitted) {
-        care.status = CareStatus::Waiting;
-        std::cout << "Patient added to the waiting queue.\n";
-    } else {
-        std::cout << "Queue rejected admission.\n";
-    }
+patientRecord* hospitalSystem::findRecord(int patientID) {
+    patientType* patient = findPatient(patientID);
+    return patient == nullptr ? nullptr : records.searchRecord(patient->getNationalID());
 }
 
-void HospitalSystem::callNextPatient(QueueType queue) {
-    const auto patient = queue == QueueType::Normal
-        ? normalQueue().dequeue() : emergencyQueue_.removeHighestPriority();
-    if (!patient) {
-        std::cout << "Queue is empty.\n";
-        return;
-    }
-    careByID_.at(patient->id).status = CareStatus::InConsultation;
-    printPatient(*patient);
-    std::cout << "Consultation started. Record the visit in Medical history.\n";
+bool hospitalSystem::joinWaitingLine(int patientID) {
+    patientType* patient = findPatient(patientID);
+    return patient != nullptr && waitingLine.enqueue(*patient);
 }
 
-void HospitalSystem::normalMenu() {
-    for (;;) {
-        switch (menu("Normal patients", {"Join queue", "Call next patient", "View first patient",
-                                         "View last patient", "Queue size and estimated wait"})) {
-        case 0: return;
-        case 1: joinQueue(QueueType::Normal); break;
-        case 2: callNextPatient(QueueType::Normal); break;
-        case 3: showPatient(normalQueue().front(), "Queue is empty."); break;
-        case 4: showPatient(normalQueue().back(), "Queue is empty."); break;
-        case 5: {
-            auto& queue = normalQueue();
-            const auto count = queue.count();
-            std::cout << "Patients waiting: " << count << " / " << normalQueueCapacity << '\n';
-            if (count == 0) {
-                std::cout << "Estimated wait: 0 minutes.\n";
-                break;
-            }
-            // The queue returns an int for count * minutes.
-            const int maxMinutes = std::numeric_limits<int>::max() / static_cast<int>(count);
-            const int minutes = readInt("Minutes per patient: ", 1, maxMinutes);
-            std::cout << "Estimated wait: " << queue.estimateWaitingTime(minutes) << " minutes.\n";
-            break;
-        }
-        }
-    }
+bool hospitalSystem::joinEmergency(int patientID, severityType severity) {
+    patientType* patient = findPatient(patientID);
+    return patient != nullptr && emergency.insert(*patient, severity);
 }
 
-void HospitalSystem::emergencyMenu() {
-    for (;;) {
-        switch (menu("Emergency patients", {"Join emergency queue", "Call highest priority",
-                                            "View highest priority", "Update severity"})) {
-        case 0: return;
-        case 1: joinQueue(QueueType::Emergency); break;
-        case 2: callNextPatient(QueueType::Emergency); break;
-        case 3: showPatient(emergencyQueue_.peek(), "Queue is empty."); break;
-        case 4: {
-            const int id = readInt("Emergency patient ID: ");
-            const bool updated = emergencyQueue_.updateSeverity(id, readSeverity());
-            std::cout << (updated ? "Severity updated.\n" : "Patient not in the emergency queue.\n");
-            break;
-        }
-        }
-    }
+bool hospitalSystem::updateSeverity(int patientID, severityType severity) {
+    return emergency.updatePriority(patientType(patientID), severity);
 }
 
-void HospitalSystem::doctorsMenu() {
-    for (;;) {
-        const int choice = menu("Doctors", {"Add doctor", "Remove doctor", "List forward",
-                                            "List backward"});
-        if (choice == 0) return;
-        auto& doctors = doctorList();
+bool hospitalSystem::callNextPatient(patientType& patient) {
+    if (emergency.removeHighest(patient)) return true;
+    return waitingLine.dequeue(patient);
+}
+
+bool hospitalSystem::recordVisit(const visitRecord& visit) {
+    if (!doctors.search(doctorType(visit.doctorID))) return false;
+    patientRecord* record = findRecord(visit.patientID);
+    if (record == nullptr) return false;
+    record->history.push(visit);
+    return true;
+}
+
+void hospitalSystem::loadSampleData() {
+    addDoctor(doctorType(3, "Karim", "Fathy", "Cardiology"));
+    addDoctor(doctorType(1, "Hala", "Nabil", "Pediatrics"));
+    addDoctor(doctorType(2, "Tarek", "Saad", "Orthopedics"));
+    registerPatient(patientType(50, "29801011234567", "Ahmed", "Ali", 30, 'M'));
+    registerPatient(patientType(30, "29902021234567", "Mona", "Hassan", 25, 'F'));
+    registerPatient(patientType(70, "30003031234567", "Omar", "Khaled", 40, 'M'));
+    registerPatient(patientType(20, "30104041234567", "Sara", "Mahmoud", 19, 'F'));
+}
+
+// ---------------- interactive menu ----------------
+
+static int readInt(const char* prompt) {
+    int value;
+    std::cout << prompt;
+    while (!(std::cin >> value)) {
+        if (std::cin.eof()) return 0;
+        std::cin.clear();
+        std::cin.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
+        std::cout << "Please enter a number: ";
+    }
+    return value;
+}
+
+static std::string readWord(const char* prompt) {
+    std::string word;
+    std::cout << prompt;
+    std::cin >> word;
+    return word;
+}
+
+static std::string readLine(const char* prompt) {
+    std::string line;
+    std::cout << prompt;
+    std::cin >> std::ws;
+    std::getline(std::cin, line);
+    return line;
+}
+
+void hospitalSystem::run() {
+    while (true) {
+        std::cout << "\n===== HOSPITAL MANAGEMENT SYSTEM =====\n"
+                  << " 1. Register patient          9. Waiting line status\n"
+                  << " 2. Find patient by ID       10. Add doctor\n"
+                  << " 3. Find by National ID      11. Remove doctor\n"
+                  << " 4. Delete patient           12. List doctors\n"
+                  << " 5. Join waiting line        13. Record visit\n"
+                  << " 6. Emergency arrival        14. Medical history\n"
+                  << " 7. Update severity          15. All patients (by ID)\n"
+                  << " 8. Call next patient        16. Route between departments\n"
+                  << " 0. Exit\n";
+        int choice = readInt("Choice: ");
+        if (choice == 0 || std::cin.eof()) return;
+
+        patientType patient;
         switch (choice) {
         case 1: {
-            Doctor doctor;
-            doctor.id = readInt("Doctor ID: ");
-            doctor.name = readText("Doctor name: ");
-            doctor.specialization = readText("Specialization: ");
-            std::cout << (doctors.insertDoctor(doctor) ? "Doctor added.\n" : "Doctor not added.\n");
+            int id = readInt("Patient ID: ");
+            std::string nid = readWord("National ID (14 digits): ");
+            std::string first = readWord("First name: ");
+            std::string last = readWord("Last name: ");
+            int age = readInt("Age: ");
+            char gender = readWord("Gender (M/F): ")[0];
+            bool ok = registerPatient(patientType(id, nid, first, last, age, gender));
+            std::cout << (ok ? "Registered.\n" : "Rejected: check the data or duplicate IDs.\n");
             break;
         }
         case 2: {
-            const int id = readInt("Doctor ID: ");
-            std::cout << (doctors.deleteDoctor(id) ? "Doctor removed.\n" : "Doctor not found.\n");
+            patientType* p = findPatient(readInt("Patient ID: "));
+            if (p) std::cout << *p << '\n'; else std::cout << "Not found.\n";
             break;
         }
-        case 3:
-        case 4: {
-            const auto list = choice == 3 ? doctors.traverseForward() : doctors.traverseBackward();
-            if (list.empty()) std::cout << "No doctors registered.\n";
-            for (const Doctor& doctor : list) {
-                std::cout << doctor.id << " | " << doctor.name << " | " << doctor.specialization << '\n';
-            }
-            break;
-        }
-        }
-    }
-}
-
-void HospitalSystem::completeVisit(int patientID, PatientCare& care) {
-    if (care.status != CareStatus::InConsultation) {
-        std::cout << "Call this patient from a queue before recording a visit.\n";
-        return;
-    }
-
-    VisitRecord visit;
-    visit.patientID = patientID;
-    visit.doctorID = readInt("Attending doctor ID: ");
-    const auto doctors = doctorList().traverseForward();
-    const auto matchesDoctor = [&](const Doctor& doctor) { return doctor.id == visit.doctorID; };
-    if (std::none_of(doctors.begin(), doctors.end(), matchesDoctor)) {
-        std::cout << "Doctor not registered. Consultation is still open.\n";
-        return;
-    }
-    visit.date = readText("Visit date: ");
-    visit.diagnosis = readText("Diagnosis: ");
-    visit.treatment = readText("Treatment: ");
-    care.history.push(visit);
-    care.status = CareStatus::Available; // A failed push leaves the consultation open for retry.
-    std::cout << "Visit recorded.\n";
-}
-
-void HospitalSystem::historyMenu() {
-    for (;;) {
-        const int choice = menu("Medical history", {"Complete consultation and record visit",
-                                                     "View latest visit", "Remove latest visit",
-                                                     "View full history (newest first)"});
-        if (choice == 0) return;
-        const int id = readInt("Patient ID: ");
-        const auto entry = careByID_.find(id);
-        if (entry == careByID_.end()) {
-            std::cout << "Patient not found.\n";
-            continue;
-        }
-        auto& care = entry->second;
-        switch (choice) {
-        case 1: completeVisit(id, care); break;
-        case 2: showVisit(care.history.peek()); break;
         case 3: {
-            const auto removed = care.history.pop();
-            if (removed) std::cout << "Removed visit:\n";
-            showVisit(removed);
+            patientRecord* r = records.searchRecord(readWord("National ID: "));
+            if (r) std::cout << r->info << '\n'; else std::cout << "Not found.\n";
             break;
         }
         case 4:
-            std::cout << "Visits on record: " << care.history.size() << '\n';
-            care.history.print(std::cout);
+            std::cout << (deletePatient(readInt("Patient ID: ")) ? "Deleted.\n"
+                                                                 : "Not deleted (missing or in the ER).\n");
+            break;
+        case 5:
+            std::cout << (joinWaitingLine(readInt("Patient ID: ")) ? "Added to the line.\n" : "Not added.\n");
+            break;
+        case 6: {
+            int id = readInt("Patient ID: ");
+            severityType s = readInt("Severity (1 Normal, 2 Critical): ") == 2 ? CRITICAL : NORMAL;
+            std::cout << (joinEmergency(id, s) ? "Added to the emergency queue.\n" : "Not added.\n");
             break;
         }
-    }
-}
-
-void HospitalSystem::searchByPatientID() const {
-    for (;;) {
-        switch (menu("Patient ID search", {"Find patient", "List patients in ID order"})) {
-        case 0: return;
-        case 1: showPatient(patients_.search(readInt("Patient ID: ")), "Patient not found."); break;
-        case 2: {
-            const auto list = patients_.inorder();
-            if (list.empty()) std::cout << "No patients registered.\n";
-            for (const auto& patient : list) printPatient(patient);
+        case 7: {
+            int id = readInt("Patient ID: ");
+            severityType s = readInt("New severity (1 Normal, 2 Critical): ") == 2 ? CRITICAL : NORMAL;
+            std::cout << (updateSeverity(id, s) ? "Updated.\n" : "Not in the emergency queue.\n");
             break;
         }
+        case 8:
+            if (callNextPatient(patient)) std::cout << "Now serving: " << patient << '\n';
+            else std::cout << "Nobody is waiting.\n";
+            break;
+        case 9:
+            std::cout << "Waiting: " << waitingLine.size() << " | Emergency: " << emergency.size() << '\n';
+            if (!waitingLine.isEmptyQueue())
+                std::cout << "Front: " << waitingLine.front() << "\nBack:  " << waitingLine.back()
+                          << "\nEstimated wait (15 min, 2 doctors): "
+                          << waitingLine.estimateWaitingTime(15, 2) << " min\n";
+            break;
+        case 10: {
+            int id = readInt("Doctor ID: ");
+            std::string first = readWord("First name: ");
+            std::string last = readWord("Last name: ");
+            std::string spec = readWord("Specialization: ");
+            std::cout << (addDoctor(doctorType(id, first, last, spec)) ? "Added.\n" : "Duplicate ID.\n");
+            break;
         }
-    }
-}
-
-void HospitalSystem::run() {
-    for (;;) {
-        try {
-            switch (menu("HOSPITAL MANAGEMENT SYSTEM", {"Normal patients", "Emergency patients",
-                         "Doctors", "Medical history", "Search by patient ID", "Search by national ID",
-                         "Register patient", "Delete patient", "Run system tests"}, "Exit")) {
-            case 0: return;
-            case 1: normalMenu(); break;
-            case 2: emergencyMenu(); break;
-            case 3: doctorsMenu(); break;
-            case 4: historyMenu(); break;
-            case 5: searchByPatientID(); break;
-            case 6:
-                showPatient(records_.searchRecord(readText("National ID: ")), "Patient not found.");
-                break;
-            case 7:
-                std::cout << (registerPatient(readPatient()) ? "Patient registered.\n"
-                                      : "Registration rejected. Check details and duplicate IDs.\n");
-                break;
-            case 8: {
-                const int id = readInt("Patient ID: ");
-                if (deletePatient(id)) std::cout << "Patient and visit history deleted.\n";
-                else std::cout << "Deletion rejected. Check the ID and any waiting or open visit.\n";
-                break;
-            }
-            case 9: runSystemTests(); break;
-            }
-        } catch (const EndOfInput&) {
-            return;
-        } catch (const IndexSyncError&) {
-            throw; // Stop if a failed index update cannot be reversed.
-        } catch (const std::exception& error) {
-            // Includes unfinished operations from the team's starter modules.
-            std::cout << "Operation failed: " << error.what() << '\n';
+        case 11:
+            std::cout << (removeDoctor(readInt("Doctor ID: ")) ? "Removed.\n" : "Not found.\n");
+            break;
+        case 12:
+            std::cout << "Forward:\n";
+            doctors.print(std::cout, "\n");
+            std::cout << "Backward:\n";
+            doctors.reversePrint(std::cout, "\n");
+            break;
+        case 13: {
+            visitRecord v;
+            v.patientID = readInt("Patient ID: ");
+            v.doctorID = readInt("Doctor ID: ");
+            v.date = readWord("Date (YYYY-MM-DD): ");
+            v.diagnosis = readLine("Diagnosis: ");
+            v.treatment = readLine("Treatment: ");
+            std::cout << (recordVisit(v) ? "Visit saved.\n" : "Unknown patient or doctor.\n");
+            break;
+        }
+        case 14: {
+            patientRecord* r = findRecord(readInt("Patient ID: "));
+            if (r == nullptr) { std::cout << "Not found.\n"; break; }
+            printStack(r->history, std::cout);
+            if (!r->history.isEmptyStack() && readInt("Remove latest visit? (1 yes / 0 no): ") == 1)
+                r->history.pop();
+            break;
+        }
+        case 15:
+            patientsByID.inorderTraversal(std::cout, "\n");
+            break;
+        case 16: {
+            std::cout << "Departments: Reception Emergency Radiology Lab Surgery ICU Pharmacy\n";
+            int from = map.findDepartment(readWord("From: "));
+            int to = map.findDepartment(readWord("To: "));
+            int steps = map.shortestRoute(from, to, std::cout);
+            if (steps < 0) std::cout << "No route (check the names)";
+            std::cout << '\n';
+            break;
+        }
+        default:
+            std::cout << "Unknown choice.\n";
         }
     }
 }

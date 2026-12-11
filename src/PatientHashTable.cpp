@@ -2,112 +2,157 @@
 
 // Owner: Ahmed Hazem Mohamed
 
-PatientHashTable::PatientHashTable(int bucketCount) {
-    size_ = bucketCount;
-    if (size_ <= 0) size_ = 1;
-    total_ = 0;
-    table_ = new HashNode*[size_];
-    for (int i = 0; i < size_; i++)
-        table_[i] = nullptr;
+// The National ID is too big for an int, so X mod HTSize is built digit by digit:
+// (a*10 + d) mod m == ((a mod m)*10 + d) mod m. Leading zeros still count.
+int hashNationalID(const std::string& nationalID, int tableSize) {
+    long long h = 0;
+    for (char c : nationalID)
+        h = (h * 10 + (c - '0')) % tableSize;
+    return static_cast<int>(h);
 }
 
-PatientHashTable::~PatientHashTable() {
-    clear();
-    delete[] table_;
+// ===================== chaining =====================
+
+hashTable::hashTable(int tableSize) {
+    HTSize = tableSize > 0 ? tableSize : 101;
+    length = 0;
+    table = new hashNode*[HTSize];
+    for (int i = 0; i < HTSize; i++)
+        table[i] = nullptr;
 }
 
-// Polynomial rolling hash over the characters (leading zeros are kept).
-int PatientHashTable::hashFunction(const std::string& nationalID) const {
-    unsigned long long h = 0;
-    for (char c : nationalID) {
-        h = h * 31 + static_cast<unsigned char>(c);
+hashTable::~hashTable() {
+    for (int i = 0; i < HTSize; i++) {
+        while (table[i] != nullptr) {
+            hashNode* temp = table[i];
+            table[i] = table[i]->link;
+            delete temp;                        // also frees the visit history
+        }
     }
-    return static_cast<int>(h % static_cast<unsigned long long>(size_));
+    delete[] table;
 }
 
-PatientHashTable::HashNode* PatientHashTable::findNode(const std::string& nationalID) const {
-    HashNode* cur = table_[hashFunction(nationalID)];
-    while (cur != nullptr) {
-        if (cur->data.nationalID == nationalID)
-            return cur;
-        cur = cur->next;
-    }
-    return nullptr;
-}
-
-// Rejects an empty or duplicate National ID. New node goes to the front of its chain.
-bool PatientHashTable::insertRecord(const Patient& patient) {
-    if (patient.nationalID.empty())
-        return false;
-    if (findNode(patient.nationalID) != nullptr)
-        return false;
-
-    int index = hashFunction(patient.nationalID);
-    table_[index] = new HashNode{patient, table_[index]};
-    total_++;
+bool hashTable::insertRecord(const patientType& patient) {
+    if (searchRecord(patient.getNationalID()) != nullptr) return false;   // no duplicates
+    int index = hashNationalID(patient.getNationalID(), HTSize);
+    hashNode* newNode = new hashNode;
+    newNode->record.info = patient;
+    newNode->link = table[index];               // a collision just adds to the chain
+    table[index] = newNode;
+    length++;
     return true;
 }
 
-// Returns a copy of the record, or std::nullopt if it does not exist.
-std::optional<Patient> PatientHashTable::searchRecord(const std::string& nationalID) const {
-    const HashNode* node = findNode(nationalID);
-    if (node == nullptr) return std::nullopt;
-    return node->data;
+patientRecord* hashTable::searchRecord(const std::string& nationalID) {
+    int index = hashNationalID(nationalID, HTSize);
+    for (hashNode* current = table[index]; current != nullptr; current = current->link)
+        if (current->record.info.getNationalID() == nationalID)
+            return &current->record;
+    return nullptr;
 }
 
-bool PatientHashTable::deleteRecord(const std::string& nationalID) {
-    int index = hashFunction(nationalID);
-    HashNode* cur = table_[index];
-    HashNode* prev = nullptr;
+bool hashTable::deleteRecord(const std::string& nationalID) {
+    int index = hashNationalID(nationalID, HTSize);
+    hashNode* current = table[index];
+    hashNode* trailCurrent = nullptr;
+    while (current != nullptr && current->record.info.getNationalID() != nationalID) {
+        trailCurrent = current;
+        current = current->link;
+    }
+    if (current == nullptr) return false;
 
-    while (cur != nullptr) {
-        if (cur->data.nationalID == nationalID) {
-            if (prev == nullptr)
-                table_[index] = cur->next;
-            else
-                prev->next = cur->next;
+    if (trailCurrent == nullptr) table[index] = current->link;
+    else trailCurrent->link = current->link;
+    delete current;
+    length--;
+    return true;
+}
 
-            delete cur;
-            total_--;
+void hashTable::print(std::ostream& out) const {
+    for (int i = 0; i < HTSize; i++) {
+        if (table[i] == nullptr) continue;
+        out << "  HT[" << i << "]";
+        for (hashNode* current = table[i]; current != nullptr; current = current->link)
+            out << " -> " << current->record.info.getNationalID()
+                << " (" << current->record.info.getFirstName() << ")";
+        out << '\n';
+    }
+}
+
+// ===================== open addressing =====================
+
+probingHashTable::probingHashTable(int tableSize, probeType probeKind) {
+    HTSize = tableSize > 0 ? tableSize : 13;
+    probe = probeKind;
+    probes = 0;
+    table = new patientType[HTSize];
+    status = new slotStatus[HTSize];
+    for (int i = 0; i < HTSize; i++)
+        status[i] = EMPTY;
+}
+
+probingHashTable::~probingHashTable() {
+    delete[] table;
+    delete[] status;
+}
+
+// Linear: t, t+1, t+2, ...   Quadratic: t, t+1, t+4, t+9, ...   (all mod HTSize)
+int probingHashTable::probeIndex(int t, int i) const {
+    if (probe == LINEAR_PROBING) return (t + i) % HTSize;
+    return (t + i * i) % HTSize;
+}
+
+// Follows the probe sequence. A DELETED slot does not stop the search,
+// otherwise keys placed after it would be "lost" (the reason for tombstones).
+int probingHashTable::findSlot(const std::string& nationalID) const {
+    int t = hashNationalID(nationalID, HTSize);
+    probes = 0;
+    for (int i = 0; i < HTSize; i++) {
+        int index = probeIndex(t, i);
+        probes++;
+        if (status[index] == EMPTY) return -1;
+        if (status[index] == OCCUPIED && table[index].getNationalID() == nationalID)
+            return index;
+    }
+    return -1;
+}
+
+bool probingHashTable::insert(const patientType& patient) {
+    if (findSlot(patient.getNationalID()) != -1) return false;
+    int t = hashNationalID(patient.getNationalID(), HTSize);
+    probes = 0;
+    for (int i = 0; i < HTSize; i++) {
+        int index = probeIndex(t, i);
+        probes++;
+        if (status[index] != OCCUPIED) {        // empty or tombstone can be reused
+            table[index] = patient;
+            status[index] = OCCUPIED;
             return true;
         }
-        prev = cur;
-        cur = cur->next;
     }
-    return false;
+    return false;                               // no free slot reached
 }
 
-int PatientHashTable::count() const { return total_; }
-
-bool PatientHashTable::isEmpty() const { return total_ == 0; }
-
-void PatientHashTable::clear() {
-    for (int i = 0; i < size_; i++) {
-        HashNode* cur = table_[i];
-        while (cur != nullptr) {
-            HashNode* temp = cur;
-            cur = cur->next;
-            delete temp;
-        }
-        table_[i] = nullptr;
-    }
-    total_ = 0;
+bool probingHashTable::search(const std::string& nationalID, patientType& found) const {
+    int index = findSlot(nationalID);
+    if (index == -1) return false;
+    found = table[index];
+    return true;
 }
 
-void PatientHashTable::display(std::ostream& out) const {
-    if (total_ == 0) {
-        out << "No records\n";
-        return;
-    }
-    for (int i = 0; i < size_; i++) {
-        if (table_[i] == nullptr)
-            continue;
-        out << "Bucket " << i << ": ";
-        for (HashNode* cur = table_[i]; cur != nullptr; cur = cur->next) {
-            out << cur->data.nationalID << " (" << cur->data.name << ")";
-            if (cur->next != nullptr)
-                out << " -> ";
-        }
+bool probingHashTable::remove(const std::string& nationalID) {
+    int index = findSlot(nationalID);
+    if (index == -1) return false;
+    status[index] = DELETED;                    // lazy deletion
+    return true;
+}
+
+void probingHashTable::print(std::ostream& out) const {
+    for (int i = 0; i < HTSize; i++) {
+        out << "  [" << i << "] ";
+        if (status[i] == OCCUPIED) out << table[i].getNationalID();
+        else if (status[i] == DELETED) out << "<deleted>";
+        else out << "-";
         out << '\n';
     }
 }
